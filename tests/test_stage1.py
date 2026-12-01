@@ -328,6 +328,33 @@ def test_player_pet_toggle(tmp_path):
     assert p.toggle_pet() == "whale-girl"
 
 
+@pytest.mark.parametrize(("plugin_id", "expected"), [
+    ("", {"left", "right"}),
+    ("right", {"right"}),
+    ("all", {"left", "right", "disabled"}),
+])
+def test_tray_starts_detected_screens(tmp_path, plugin_id, expected):
+    from lcdmuse.config import Config
+    from lcdmuse.tray import _build_players
+
+    cfg = Config(drivers_dir=tmp_path, user_drivers_dir=tmp_path / "user",
+                 drivers={"disabled": {"enabled": False}})
+    for pid in ("left", "right", "disabled", "simulated"):
+        _make_plugin(tmp_path, pid)
+    players = _build_players(cfg, plugin_id, 1.0, None)
+    assert {player.plugin_id for player in players} == expected
+    assert cfg.drivers == {"disabled": {"enabled": False}}
+
+
+def test_tray_uses_simulator_when_no_hardware_found(tmp_path):
+    from lcdmuse.config import Config
+    from lcdmuse.tray import _build_players
+
+    _make_plugin(tmp_path, "simulated")
+    cfg = Config(drivers_dir=tmp_path, user_drivers_dir=tmp_path / "user")
+    assert [p.plugin_id for p in _build_players(cfg, "", 1.0, None)] == ["simulated"]
+
+
 def test_tray_icon_is_valid_image():
     from lcdmuse.tray import make_icon
     img = make_icon(32)
@@ -788,7 +815,6 @@ def test_pet_fit_height_scales_with_canvas():
     """fit_height：同一只桌宠在 960×480 和 1480×720 上占屏比例一致（不是固定像素）。"""
     import json
     sheet = _Img.new("RGBA", (4 * 10, 20), (255, 0, 0, 255))
-    root = _Canvas = None
     from pathlib import Path as _P
     import tempfile
     d = _P(tempfile.mkdtemp()) / "fitpet"

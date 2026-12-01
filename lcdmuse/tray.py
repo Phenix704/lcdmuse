@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw
 
 from lcdmuse.config import APP_NAME, Config, log
 from lcdmuse.player import Player
+from lcdmuse.registry import Registry
 from lcdmuse.webui import start_server
 import contextlib
 
@@ -284,19 +285,19 @@ def run_tray(cfg: Config, plugin_id: str = "", interval: float = 0.2,
 
 
 def _build_players(cfg: Config, plugin_id: str, interval: float, pet: str | None) -> list[Player]:
-    """`all` 表示把所有探测到的设备都推起来；否则只推指定的那一个。"""
-    if plugin_id != "all":
+    """默认启动探测到的已启用真屏；显式指定驱动时只启动该屏。"""
+    if plugin_id and plugin_id != "all":
         return [Player(cfg, plugin_id, interval=interval, pet=pet)]
-    probe = Player(cfg, "", interval=interval, pet=pet)
-    # "all" 的语义是"所有真屏幕"：把用户装的插件都临时启用，并排除 simulated
-    options = {pid: dict(opts) for pid, opts in cfg.drivers.items()}
-    for plugin in probe.registry.plugins:
-        options.setdefault(plugin.id, {})["enabled"] = True
+    registry = Registry(cfg.drivers_dirs)
+    options = cfg.drivers
+    if plugin_id == "all":
+        # 保留显式 all 的行为：也探测默认关闭的驱动，不回写配置。
+        options = {p.id: {**cfg.driver_config(p.id), "enabled": True} for p in registry.plugins}
     try:
-        found = [(p, info) for p, info in probe.registry.probe(options) if p.id != "simulated"]
+        found = [p.id for p, _ in registry.probe(options)]
     except Exception as exc:
         log.warning("探测失败: %s", exc)
         found = []
-    if not found:
-        return [Player(cfg, "", interval=interval, pet=pet)]
-    return [Player(cfg, plugin.id, interval=interval, pet=pet) for plugin, _info in found]
+    physical = [pid for pid in found if pid != "simulated"]
+    targets = physical or found or [""]
+    return [Player(cfg, pid, interval=interval, pet=pet) for pid in targets]

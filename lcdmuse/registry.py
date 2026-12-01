@@ -65,7 +65,7 @@ class Registry:
 
         要打开它，配置里写 drivers.<id>.enabled: true。
         """
-        return plugin.enabled_by_default or bool(options.get("enabled"))
+        return bool(options.get("enabled", plugin.enabled_by_default))
 
     def probe(self, options: Mapping[str, Mapping[str, Any]] | None = None,
               only: str | None = None) -> list[tuple[DriverPlugin, DeviceInfo]]:

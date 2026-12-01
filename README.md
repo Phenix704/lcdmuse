@@ -59,10 +59,10 @@ lcdmuse probe --plugin turing_rev_a
 **3. 启动控制面板，让画面持续更新。**
 
 ```shell
-lcdmuse tray --plugin turing_rev_a
+lcdmuse tray
 ```
 
-启动后，本机控制面板会显示当前画面和刷新速度。你可以在面板里暂停刷新、开关桌宠，也可以从系统托盘重新打开面板或退出程序。想先在电脑上试用面板，可以把驱动名换成 `simulated`。
+托盘会在启动时探测所有已启用的驱动。如果同时接了两块由不同驱动管理的屏，可以在控制面板的设备列表里切换预览。只想启动其中一块时，用 `lcdmuse tray --plugin turing_rev_a` 指定驱动。想先在电脑上试用面板，可以运行 `lcdmuse tray --plugin simulated`。
 
 ## 让 AI 控制屏幕（可选）
 
