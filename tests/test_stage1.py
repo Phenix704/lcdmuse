@@ -618,6 +618,36 @@ def test_theme_plugin_mask_and_metrics(tmp_path):
     assert theme.render((480, 240), metrics=values).size == (480, 240)
 
 
+def test_masked_background_cache_isolates_frames_and_follows_media(tmp_path):
+    from lcdmuse.media import MediaSource
+    from lcdmuse.theme import Theme
+
+    size = (12, 8)
+    theme = Theme("demo", "Demo", tmp_path, size=size)
+    theme._mask = _Img.new("RGBA", size, (0, 0, 0, 128))
+    red = _Img.new("RGB", size, "red")
+    green = _Img.new("RGB", size, "lime")
+    red.save(tmp_path / "red.png")
+    green.save(tmp_path / "green.png")
+    red.save(tmp_path / "motion.gif", save_all=True, append_images=[green], duration=100, loop=0)
+    still = MediaSource.open(tmp_path / "red.png")
+    other = MediaSource.open(tmp_path / "green.png")
+    motion = MediaSource.open(tmp_path / "motion.gif")
+
+    def draw(source, now=0.0):
+        return theme.render(media=source, now=now, metrics={})
+
+    first = draw(still)
+    original = first.tobytes()
+    first.paste("blue", (0, 0, *size))
+    assert draw(still).tobytes() == original
+    expected_green = draw(other).tobytes()
+    assert expected_green != original
+    assert draw(motion, 0.01).tobytes() == original
+    assert draw(motion, 0.11).tobytes() == expected_green
+    assert draw(still).tobytes() == original
+
+
 def test_pet_plugins_are_swappable_and_versioned(tmp_path):
     import json
 

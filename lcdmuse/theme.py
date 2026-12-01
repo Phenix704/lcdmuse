@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -85,6 +86,9 @@ class Theme:
     _mask_cache: dict[tuple[int, int], Image.Image] = field(default_factory=dict)
     _mask_overlay_cache: dict[tuple, tuple[Image.Image, Image.Image]] = field(default_factory=dict)
     _hook: Any = None
+    _font_for_text: Callable = field(default_factory=lambda: lru_cache(maxsize=32)(_font),
+                                     init=False, repr=False, compare=False)
+    _static_base: tuple[tuple, Image.Image] | None = field(default=None, init=False, repr=False, compare=False)
 
     # ── 加载 ────────────────────────────────────────────────────────────
     @classmethod
@@ -168,23 +172,7 @@ class Theme:
                font_dir: Path | None = None) -> Image.Image:
         size = size or self.size or (960, 480)
         values = dict(metrics) if metrics is not None else get_hub().sample(now)
-        base = self.media(size, media)
-        if base is not None:
-            canvas = base.frame(now).convert("RGB")
-            if canvas.size != size:
-                canvas = fit_image(canvas, size, str(self.background.get("fit") or "cover"))
-        else:
-            canvas = Image.new("RGB", size, _color(self.background.get("color"), "#05080c")[:3])
-
-        # 蒙版：整幅压上去，让底图退到后面去
-        if self._mask is not None:
-            opacity = float(self.background.get("mask_opacity",
-                                               (self.background.get("mask") or {}).get("opacity", 1.0))
-                            if isinstance(self.background.get("mask"), dict) else 1.0)
-            overlay = self._mask_overlay(size, opacity)
-            if overlay is not None:
-                rgb, alpha = overlay
-                canvas.paste(rgb, (0, 0), alpha)      # 只做一次 alpha 混合，不整幅来回转 RGBA
+        canvas = self._background_frame(size, self.media(size, media), now)
 
         # 设计画布 → 实际分辨率：坐标与字号按比例放大，别让 1480×720 上只用左边 2/3
         design = self.size or size
@@ -198,6 +186,33 @@ class Theme:
                                                 font_dir=font_dir, color=_color, font=_font))
             except Exception as exc:                    # 主题自己的脚本坏了别拖垮整帧
                 log.warning("主题 %s 的 theme.py 出错: %s", self.id, exc)
+        return canvas
+
+    def _background_frame(self, size: tuple[int, int], base: MediaSource | None,
+                          now: float | None) -> Image.Image:
+        mask = self.background.get("mask")
+        opacity = float(self.background.get("mask_opacity", mask.get("opacity", 1.0))
+                        if isinstance(mask, dict) else 1.0)
+        fit = str(self.background.get("fit") or "cover")
+        color = _color(self.background.get("color"), "#05080c")[:3] if base is None else None
+        cacheable = self._mask is not None and (base is None or not base.animated)
+        key = (base, size, fit, opacity, color)
+        cached = self._static_base
+        if cacheable and cached is not None and cached[0] == key:
+            return cached[1].copy()
+
+        canvas = base.frame(now) if base is not None else Image.new("RGB", size, color)
+        if canvas.mode != "RGB":
+            canvas = canvas.convert("RGB")
+        if canvas.size != size:
+            canvas = fit_image(canvas, size, fit)
+        if self._mask is not None:
+            overlay = self._mask_overlay(size, opacity)
+            if overlay is not None:
+                rgb, alpha = overlay
+                canvas.paste(rgb, (0, 0), alpha)
+        if cacheable:
+            self._static_base = (key, canvas.copy())
         return canvas
 
     def _mask_overlay(self, size: tuple[int, int], opacity: float):
@@ -266,8 +281,8 @@ class Theme:
                 text = text.upper()
             x, y = spec.get("at") or (spec.get("x", 0), spec.get("y", 0))
             x, y = float(x) * sx, float(y) * sy
-            font = _font(max(6, int(float(spec.get("size", 22)) * scale)),
-                         bool(spec.get("bold")), font_dir)
+            font = self._font_for_text(max(6, int(float(spec.get("size", 22)) * scale)),
+                                       bool(spec.get("bold")), font_dir)
             fill = _color(spec.get("color"), "#e8eef5")
             anchor = str(spec.get("anchor") or "la")
             draw.text((int(x), int(y)), text, font=font, fill=fill, anchor=anchor)
