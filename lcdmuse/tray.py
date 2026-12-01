@@ -198,21 +198,21 @@ def run_tray(cfg: Config, plugin_id: str = "", interval: float | None = None,
         open_ui(url)
 
     def refresh() -> None:
-        running = any(p.status.running for p in players)
+        running = any(p.status.running and not p.status.paused for p in players)
         if len(players) == 1:
             icon.title = f"{APP_NAME} · {players[0].status.summary()}"
         else:
             icon.title = f"{APP_NAME} · {len(players)} 块屏 · " + " / ".join(
                 f"{p.status.device or p.status.plugin} {p.status.frames} 帧" for p in players)
-        icon.icon = make_icon(active=running and not players[0].status.paused,
+        icon.icon = make_icon(active=running,
                               error=any(p.status.last_error for p in players))
         with contextlib.suppress(Exception):
             icon.update_menu()
 
     def on_toggle_pause(icon_: pystray.Icon, item) -> None:
-        target = not players[0].status.paused
+        target = not all(p.status.paused for p in players)
         for p in players:
-            p.status.paused = target
+            p.set_paused(target)
         refresh()
 
     def on_toggle_pet(icon_: pystray.Icon, item) -> None:
@@ -246,14 +246,17 @@ def run_tray(cfg: Config, plugin_id: str = "", interval: float | None = None,
         return [(f"{p.status.device or p.status.plugin}：{p.status.summary()}", "") for p in players]
 
     def _status_item(item) -> str:
-        return players[0].status.summary() if len(players) == 1 else f"{len(players)} 块屏在推"
+        if len(players) == 1:
+            return players[0].status.summary()
+        active = sum(p.status.running and not p.status.paused for p in players)
+        return f"{active} / {len(players)} 块屏正在推帧"
 
     menu = pystray.Menu(
         pystray.MenuItem("打开主界面", on_open, default=True),
         pystray.MenuItem(_status_item, None, enabled=False),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem("暂停 / 继续", on_toggle_pause,
-                         checked=lambda item: players[0].status.paused),
+        pystray.MenuItem(lambda item: "全部继续" if all(p.status.paused for p in players) else "全部暂停",
+                         on_toggle_pause),
         pystray.MenuItem("桌宠", on_toggle_pet,
                              checked=lambda item: (roamer.enabled if roamer is not None
                                                    else players[0].pet_name is not None)),

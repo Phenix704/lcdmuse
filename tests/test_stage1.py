@@ -328,6 +328,38 @@ def test_player_pet_toggle(tmp_path):
     assert p.toggle_pet() == "whale-girl"
 
 
+def test_resume_wakes_a_low_rate_player(tmp_path, monkeypatch):
+    from threading import Event
+    player = Player(_cfg(tmp_path), "simulated", interval=20, pet=None)
+    frame = Event()
+    monkeypatch.setattr(player, "_push_once", frame.set)
+    player.start()
+    try:
+        assert frame.wait(2)
+        player.pause()
+        frame.clear()
+        player.resume()
+        assert frame.wait(2)
+    finally:
+        player.stop()
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_roaming_pet_walks_in_on_destination_only(direction):
+    from lcdmuse.roam import RoamingPet
+    pet = Pet.load(REPO / "pets" / "whale-girl-webm")
+    roamer = RoamingPet(pet, order=["left", "right"], direction=direction, mood=False)
+    roamer.x = 1.06 if direction > 0 else -0.06
+    roamer._action = "walk"
+    roamer._last, roamer._since_hop, roamer._next_ambient = 100, 30, 120
+    assert roamer.draw_on("left", 960, 480, 0, now=100.1) is None
+    x = roamer.x
+    assert roamer.current == "right"
+    assert roamer.draw_on("right", 960, 480, 1, now=100.2) is not None
+    assert (roamer.x - x) * direction > 0
+    assert roamer.snapshot()["action"] == "walk"
+
+
 def test_rate_modes_and_persistence(tmp_path):
     from lcdmuse.config import Config
     cfg = _cfg(tmp_path)
@@ -426,6 +458,9 @@ class _DummyPlayer:
         self.theme_id = cfg.theme
         self._background_path = ""
 
+    def set_paused(self, paused):
+        self.status.paused = paused
+
     def set_pet(self, name):
         self.pet_name = name or None
         self.status.pet = self.pet_name
@@ -455,7 +490,8 @@ def test_web_control_console_serves_state_and_preview(tmp_path):
     cfg.path = yaml_path
     cfg.user_drivers_dir = tmp_path / "drivers"
     player = _DummyPlayer(cfg)
-    server, port = start_server([player], cfg)
+    second = _DummyPlayer(cfg, pid="second")
+    server, port = start_server([player, second], cfg)
 
     try:
         base = f"http://127.0.0.1:{port}"
@@ -481,7 +517,10 @@ def test_web_control_console_serves_state_and_preview(tmp_path):
                                          headers=base_headers)
             return json.loads(urllib.request.urlopen(req, timeout=5).read())
 
+        assert post("/api/pause", {"index": 0, "paused": True})["paused"] is True
+        assert not second.status.paused
         assert post("/api/pause", {})["paused"] is True
+        assert second.status.paused
         assert player.status.paused is True
         assert post("/api/pause", {"paused": False})["paused"] is False
         assert post("/api/pet", {"enabled": False})["enabled"] is False
@@ -918,8 +957,11 @@ def test_roaming_pet_is_on_one_screen_at_a_time():
     # 速度 5/s：0.3 秒就走出右边缘，换到 B
     roam.draw_on("screenA", 800, 400, step=0, now=10.3)
     assert roam.current == "screenB"
-    assert roam.draw_on("screenB", 800, 400, step=0, now=10.6) is not None
-    assert roam.draw_on("screenA", 800, 400, step=0, now=10.6) is None
+    # 再走 0.1 秒时仍在 B；累计走 0.3 秒时已穿过 B 并回到 A。
+    assert roam.draw_on("screenB", 800, 400, step=0, now=10.4) is not None
+    assert roam.draw_on("screenA", 800, 400, step=0, now=10.4) is None
+    assert roam.draw_on("screenB", 800, 400, step=0, now=10.6) is None
+    assert roam.current == "screenA"
 
 
 # ── 审查意见回归：控制接口鉴权 / 主题目录越界 / 插件升级回滚 / 设备写锁 ─────

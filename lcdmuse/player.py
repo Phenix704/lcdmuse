@@ -140,13 +140,18 @@ class Player:
         self._close()
 
     def pause(self) -> None:
-        self.status.paused = True
+        self.set_paused(True)
 
     def resume(self) -> None:
-        self.status.paused = False
+        self.set_paused(False)
+
+    def set_paused(self, paused: bool) -> None:
+        if self.status.paused != paused:
+            self.status.paused = paused
+            self._wake.set()
 
     def toggle_pause(self) -> bool:
-        self.status.paused = not self.status.paused
+        self.set_paused(not self.status.paused)
         return self.status.paused
 
     def set_pet(self, name: str | None) -> None:
@@ -165,8 +170,10 @@ class Player:
         backoff = 3.0
         last_beat = 0.0
         samples: deque[float] = deque()
-        while not self._stop.is_set():
+        while True:
             self._wake.clear()
+            if self._stop.is_set():
+                break
             if not self.plugin_id:
                 self.plugin_id = self.autodetect()
                 if self.plugin_id:
@@ -180,7 +187,7 @@ class Player:
             if self.status.paused:
                 self.status.fps = 0.0
                 samples.clear()
-                self._stop.wait(0.1)
+                self._wake.wait()
                 continue
             started = time.monotonic()
             try:

@@ -390,9 +390,9 @@ class _Handler(BaseHTTPRequestHandler):
             if not targets:
                 return self._json({"ok": False, "error": "没有设备"}, 409)
             want = data.get("paused")
-            target = (not targets[0].status.paused) if want is None else bool(want)
+            target = not all(p.status.paused for p in targets) if want is None else bool(want)
             for player in targets:
-                player.status.paused = target
+                player.set_paused(target)
             return self._json({"ok": True, "paused": target})
 
         if url.path == "/api/pet":

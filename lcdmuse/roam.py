@@ -166,7 +166,7 @@ class RoamingPet:
         if self._action == "walk":
             self.x += self.speed * dt * self.direction
             edge = 1.06                                  # 整只走到画面外才算「走出去」
-            if self.x >= edge or self.x <= -0.06:
+            if (self.direction > 0 and self.x >= edge) or (self.direction < 0 and self.x <= -0.06):
                 if len(self.order) > 1 and self._since_hop >= self.min_stay:
                     # 真的换屏：从另一块屏的同一侧边缘走进来，不是瞬间跳到左边
                     if self.x >= edge:
@@ -177,7 +177,7 @@ class RoamingPet:
                     # 只有一块屏（或者刚换过屏）就到边掉头：停在可见边缘，不要半只滑出去
                     self.x = min(0.94, max(0.0, self.x))
                     self.direction *= -1
-        elif (self._since_hop > self.dwell and 0.05 < self.x < 0.9
+        elif (len(self.order) > 1 and self._since_hop > self.dwell and 0.05 < self.x < 0.9
               and random.random() < dt / self.dwell):
             # 待久了换个屏：只在画面里的时候换，换过去也从边缘走进来
             self._hop(random.choice((1, -1)),
@@ -243,10 +243,7 @@ class RoamingPet:
         self._action = "walk"
         self._action_until = self._last + 3.0
         self._next_ambient = self._action_until
-        self._action = "idle"
-        self._action_until = self._last + random.uniform(0.8, 2.0)
-        self._next_ambient = self._action_until
-        self._state_for("idle")
+        self._state_for("walk")
 
     # ── 给 Player 用 ────────────────────────────────────────────────────
     @property
@@ -268,6 +265,8 @@ class RoamingPet:
             return None
         now = now if now is not None else time.time()
         self._tick(now)
+        if device_id != self.current:
+            return None
 
         if self._activity:
             self._state_for(self._activity)
