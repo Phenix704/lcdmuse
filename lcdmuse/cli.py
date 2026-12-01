@@ -289,7 +289,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     tr = sub.add_parser("tray", help="托盘常驻（右键菜单：暂停/桌宠/退出）")
     tr.add_argument("--plugin", default="", help="默认启动已启用且探测到的屏幕；指定驱动名只启动该屏，all 则探测所有驱动")
-    tr.add_argument("--interval", type=float, default=0.2, help="推帧间隔（秒）")
+    tr.add_argument("--interval", type=float, help="未配置设备帧率时的推帧间隔（秒）；真屏默认自动")
     tr.add_argument("--pet", default="", help="桌宠名；传 none 表示关掉桌宠")
     tr.add_argument("--port", type=int, default=0, help="控制台/MCP 固定端口（默认随机）")
     tr.set_defaults(func=cmd_tray)

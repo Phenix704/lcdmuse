@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import threading
 import time
+import math
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -47,28 +49,25 @@ class PlayerStatus:
 class Player:
     """把 render_demo (+桌宠) 按间隔推给某个驱动。"""
 
-    def __init__(self, cfg: Config, plugin_id: str = "", interval: float = 1.0,
+    def __init__(self, cfg: Config, plugin_id: str = "", interval: float | None = 1.0,
                  pet: str | None = "whale-girl", stage=None):
         self.cfg = cfg
         self.registry = Registry([str(p) for p in cfg.drivers_dirs])
-        fps = 0.0
-        with contextlib.suppress(Exception):
-            raw = (cfg.driver_config(plugin_id) or {}).get("target_fps")
-            fps = float(raw or 0)
-        self.interval = max(0.02, (1.0 / fps) if fps > 0 else float(interval))
         self.pet_name = pet
         self.stage = stage        # PetStage：多屏共享的一只桌宠；给了它就不再各屏各画一只
         self.status = PlayerStatus(plugin=plugin_id, pet=pet)
         self.plugin_id = plugin_id or self.autodetect() or ""
         self.status.plugin = self.plugin_id
+        self._wake = threading.Event()
+        self._fallback_interval = interval
+        self._load_rate()
 
         self._driver = None
         self._info: DeviceInfo | None = None
         self.last_image = None          # 最近一次渲染的画面（PIL.Image），给界面预览用
         self._pet: Pet | None = None
         # 每块屏可以有自己的主题；没单独指定就跟全局
-        device_theme = (getattr(cfg, "device_themes", None) or {}).get(self.plugin_id, "")
-        self._theme_id: str = device_theme or cfg.theme or ""
+        self._theme_id = cfg.device_themes.get(self.plugin_id, cfg.theme) or ""
         self._background_path: str = cfg.background or ""
         self._comp = None
         self._comp_key: tuple | None = None
@@ -92,6 +91,40 @@ class Player:
         return plugin.id
 
     # ── 生命周期 ────────────────────────────────────────────────────────
+    def _load_rate(self) -> None:
+        fallback = self._fallback_interval
+        self.interval = (0.2 if self.plugin_id == "simulated" else 0.0) if fallback is None else max(0.02, fallback)
+        limit = self.cfg.driver_config(self.plugin_id).get("target_fps")
+        if limit is not None:
+            with contextlib.suppress(ValueError, TypeError, OverflowError):
+                self.interval = self.rate_interval(limit)
+
+    @staticmethod
+    def rate_interval(limit: float | str) -> float:
+        if limit == "auto":
+            return 0.0
+        fps = float(limit)
+        if isinstance(limit, bool) or not math.isfinite(fps) or fps <= 0 or not math.isfinite(1 / fps):
+            raise ValueError("帧率必须为正数或 auto")
+        return 1 / fps
+
+    def set_rate(self, limit: float | str) -> None:
+        interval = self.rate_interval(limit)
+        with self._lock:
+            options = self.cfg.driver_config(self.plugin_id)
+            previous = self.cfg.drivers.get(self.plugin_id)
+            self.cfg.drivers[self.plugin_id] = {**options, "target_fps": limit}
+            try:
+                self.cfg.save()
+            except OSError:
+                if previous is None:
+                    del self.cfg.drivers[self.plugin_id]
+                else:
+                    self.cfg.drivers[self.plugin_id] = previous
+                raise
+            self.interval = interval
+            self._wake.set()
+
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
@@ -101,6 +134,7 @@ class Player:
 
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
         if self._thread:
             self._thread.join(timeout=5)
         self._close()
@@ -130,26 +164,33 @@ class Player:
     def _run(self) -> None:
         backoff = 3.0
         last_beat = 0.0
-        last_push = 0.0
+        samples: deque[float] = deque()
         while not self._stop.is_set():
+            self._wake.clear()
             if not self.plugin_id:
                 self.plugin_id = self.autodetect()
+                if self.plugin_id:
+                    self._load_rate()
             if not self._info and not self._open():
                 self.status.running = False
                 self._stop.wait(backoff)
                 continue
 
             self.status.running = True
-            started = time.time()
-            pushed = False
+            if self.status.paused:
+                self.status.fps = 0.0
+                samples.clear()
+                self._stop.wait(0.1)
+                continue
+            started = time.monotonic()
             try:
-                if not self.status.paused:
-                    self._push_once()
-                    pushed = True
+                self._push_once()
                 self.status.last_error = ""
                 backoff = 3.0
             except LcdError as exc:
                 self.status.last_error = exc.message
+                self.status.fps = 0.0
+                samples.clear()
                 log.warning("推帧失败: %s", exc.message)
                 self._close()
                 self.status.running = False
@@ -157,18 +198,18 @@ class Player:
                 backoff = min(backoff * 2, 30.0)
                 continue
 
-            if pushed:
-                now = time.time()
-                gap = now - last_push if last_push else max(1e-3, now - started)
-                last_push = now
-                self.status.frames += 1
-                self.status.fps = (1.0 / max(gap, 1e-3)) if self.status.frames > 1 else 1.0 / self.interval
-                if time.time() - last_beat >= 30:
-                    last_beat = time.time()
-                    log.info("心跳 %s：%d 帧，%.1f fps", self.status.device or self.plugin_id,
-                             self.status.frames, self.status.fps)
-            spent = time.time() - started
-            self._stop.wait(max(0.0, self.interval - spent))
+            now = time.monotonic()
+            samples.append(now)
+            while len(samples) > 2 and samples[1] < now - 2:
+                samples.popleft()
+            self.status.fps = (len(samples) - 1) / max(now - samples[0], 1e-6)
+            if now - last_beat >= 30:
+                last_beat = now
+                log.info("心跳 %s：%d 帧，%.1f fps", self.status.device or self.plugin_id,
+                         self.status.frames, self.status.fps)
+            remaining = self.interval - (time.monotonic() - started)
+            if remaining > 0:
+                self._wake.wait(min(remaining, threading.TIMEOUT_MAX))
 
     def _push_once(self) -> None:
         info = self._info
@@ -177,13 +218,14 @@ class Player:
             raise DeviceOffline("设备未打开")
         image = self._render_sized(info.width, info.height, step=self.status.frames)
         frame = Frame.from_image(image)
-        self.last_image = image
         tick = getattr(driver, "tick", None)
         if callable(tick):                 # SAMA 这类要定时重发保活，别让屏自己睡过去
             with contextlib.suppress(Exception):
                 tick(time.time())
         with self.io_lock:                 # MCP/面板推帧也走这把锁，别两路同时写同一个设备
             driver.push_frame(frame)
+            self.last_image = image
+            self.status.frames += 1
 
     def _safe_area(self) -> tuple[int, int, int, int]:
         """面板被外框挡住的边：驱动配置里的 safe_area = [左, 上, 右, 下]。

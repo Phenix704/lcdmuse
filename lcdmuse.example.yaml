@@ -3,7 +3,7 @@ pet_enabled: true
 default_pet: whale-girl-webm
 drivers:
   panel_960x480:
-    target_fps: 3.0
+    target_fps: auto
     safe_area:
     - 0
     - 0

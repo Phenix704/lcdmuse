@@ -154,7 +154,7 @@ def _make_roamer(cfg: Config, players: list) -> Any:
     return roamer
 
 
-def run_tray(cfg: Config, plugin_id: str = "", interval: float = 0.2,
+def run_tray(cfg: Config, plugin_id: str = "", interval: float | None = None,
              pet: str | None = None, port: int = 0) -> int:
     try:
         import pystray
@@ -284,7 +284,7 @@ def run_tray(cfg: Config, plugin_id: str = "", interval: float = 0.2,
     return 0
 
 
-def _build_players(cfg: Config, plugin_id: str, interval: float, pet: str | None) -> list[Player]:
+def _build_players(cfg: Config, plugin_id: str, interval: float | None, pet: str | None) -> list[Player]:
     """默认启动探测到的已启用真屏；显式指定驱动时只启动该屏。"""
     if plugin_id and plugin_id != "all":
         return [Player(cfg, plugin_id, interval=interval, pet=pet)]

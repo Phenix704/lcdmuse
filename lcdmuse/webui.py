@@ -81,13 +81,13 @@ def install_theme_files(src_path: str | Path, user_root: str | Path, mode: str =
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _active_pet(players: list[Player]) -> str | None:
+def _active_pet(player: Player) -> str | None:
     """桌宠是否真的在跑只有一个判据：巡游实例开着就报它的名字。"""
     from lcdmuse import roam as roam_mod
     roamer = roam_mod.CURRENT
     if roamer is not None:
         return roamer.pet.name if roamer.enabled else None
-    return players[0].pet_name if players else None
+    return player.pet_name
 
 
 def _state(players: list[Player], cfg: Config, selected: int) -> dict[str, Any]:
@@ -95,6 +95,7 @@ def _state(players: list[Player], cfg: Config, selected: int) -> dict[str, Any]:
     for index, player in enumerate(players):
         st = player.status
         pid = player.plugin_id or st.plugin
+        interval = getattr(player, "interval", 0.0)
         devices.append({
             "index": index,
             "plugin": pid,
@@ -106,7 +107,8 @@ def _state(players: list[Player], cfg: Config, selected: int) -> dict[str, Any]:
             "paused": st.paused,
             "running": st.running,
             "error": st.last_error,
-            "pet": _active_pet(players),
+            "pet": _active_pet(player),
+            "target_fps": round(1 / interval, 6) if interval else "auto",
             "theme": player.theme_id,
         })
     theme = players[0].theme_id if players else ""
@@ -115,11 +117,11 @@ def _state(players: list[Player], cfg: Config, selected: int) -> dict[str, Any]:
     return {"version": __version__, "devices": devices, "selected": selected,
             "theme": theme, "background": background,
             "mcp": {"ready": bool(players), "path": "/mcp", "tools": len(TOOLS)},
-            "config_path": str(cfg.drivers_dir.parent / "lcdmuse.yaml"),
+            "config_path": str(cfg.path or cfg.drivers_dir.parent / "lcdmuse.yaml"),
             "user_drivers": str(cfg.user_drivers_dir)}
 
 
-def _preview_png(players: list[Player], index: int) -> bytes | None:
+def _preview_bytes(players: list[Player], index: int, image_format: str) -> bytes | None:
     if not players:
         return None
     index = max(0, min(index, len(players) - 1))
@@ -127,7 +129,9 @@ def _preview_png(players: list[Player], index: int) -> bytes | None:
     if image is None:
         return None
     buf = io.BytesIO()
-    image.save(buf, format="PNG")
+    if image_format == "JPEG":
+        image = image.convert("RGB") if image.mode != "RGB" else image
+    image.save(buf, format=image_format, **({"quality": 85} if image_format == "JPEG" else {}))
     return buf.getvalue()
 
 
@@ -307,17 +311,30 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         if url.path == "/api/preview":
             query = parse_qs(url.query)
-            index = int(query.get("i", [str(self.selected)])[0])
-            png = _preview_png(self.players, index)
-            if png is None:
+            try:
+                index = int(query.get("i", [str(self.selected)])[0])
+            except ValueError:
+                return self._json({"ok": False, "error": "无效的设备序号"}, 400)
+            if not 0 <= index < len(self.players):
+                return self._json({"ok": False, "error": "没有这块设备"}, 404)
+            frames = self.players[index].status.frames
+            if query.get("after") == [str(frames)]:
+                self.send_response(204)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return None
+            fmt = "JPEG" if query.get("format") == ["jpeg"] else "PNG"
+            preview = _preview_bytes(self.players, index, fmt)
+            if preview is None:
                 self.send_error(HTTPStatus.NOT_FOUND, "no frame yet")
                 return None
             self.send_response(200)
-            self.send_header("Content-Type", "image/png")
-            self.send_header("Content-Length", str(len(png)))
+            self.send_header("Content-Type", "image/" + fmt.lower())
+            self.send_header("X-LCDMUSE-Frame", str(frames))
+            self.send_header("Content-Length", str(len(preview)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            self.wfile.write(png)
+            self.wfile.write(preview)
             return None
         self.send_error(HTTPStatus.NOT_FOUND)
 
@@ -350,14 +367,31 @@ class _Handler(BaseHTTPRequestHandler):
                 return None
             return self._json(reply)
 
+        device_routes = {"/api/select", "/api/rate", "/api/pause", "/api/rename", "/api/pet", "/api/theme"}
+        if url.path in device_routes and ("index" in data or url.path in {"/api/select", "/api/rate"}):
+            index = data.get("index", self.selected)
+            if type(index) is not int or not 0 <= index < len(self.players):
+                return self._json({"ok": False, "error": "没有这块设备"}, 400)
         if url.path == "/api/select":
-            self.selected = int(data.get("index") or 0)
+            type(self).selected = index
             return self._json({"ok": True, "selected": self.selected})
 
+        if url.path == "/api/rate":
+            try:
+                self.players[index].set_rate(data.get("target_fps"))
+            except (ValueError, TypeError, OverflowError):
+                return self._json({"ok": False, "error": "请选择自动或输入有效的正数帧率"}, 400)
+            except OSError as exc:
+                return self._json({"ok": False, "error": f"保存帧率失败：{exc}"}, 500)
+            return self._json({"ok": True})
+
         if url.path == "/api/pause":
+            targets = [self.players[index]] if "index" in data else self.players
+            if not targets:
+                return self._json({"ok": False, "error": "没有设备"}, 409)
             want = data.get("paused")
-            target = (not self.players[0].status.paused) if want is None else bool(want)
-            for player in self.players:
+            target = (not targets[0].status.paused) if want is None else bool(want)
+            for player in targets:
                 player.status.paused = target
             return self._json({"ok": True, "paused": target})
 
@@ -418,7 +452,7 @@ class _Handler(BaseHTTPRequestHandler):
 
         if url.path == "/api/install-theme":
             # 载入主题插件：选文件夹或 zip，拷进用户主题目录（同名覆盖）
-            return self._install_theme(data)
+            return self._json(self._install_theme(data))
 
         if url.path == "/api/pick-file":
             # 系统文件对话框选底图/视频；返回路径给前端

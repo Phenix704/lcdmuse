@@ -221,8 +221,8 @@ class Toolbox:
                            f"{player.status.size[0]}×{player.status.size[1]}" + "（先用 lcd_render_preview 缩放）")
         with player.io_lock:                 # 和播放线程互斥，别两路同时写一个设备
             driver.push_frame(frame)
-        player.status.frames += 1
-        player.last_image = frame.to_image()
+            player.last_image = frame.to_image()
+            player.status.frames += 1
         return {"ok": True, "data": {"device": player.plugin_id, "bytes": len(frame.data),
                                      "size": [frame.width, frame.height]}}
 
@@ -348,8 +348,8 @@ class Toolbox:
         frame = Frame.from_image(image)
         with player.io_lock:
             driver.push_frame(frame)
-        player.status.frames += 1
-        player.last_image = image
+            player.last_image = image
+            player.status.frames += 1
         return {"ok": True, "data": {"device": player.plugin_id, "size": list(image.size),
                                      "kind": media.kind, "frames_total": player.status.frames}}
 

@@ -1,52 +1,22 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<title>lcdmuse · 副屏控制</title>
-<link rel="icon" href="/favicon.png">
-<link rel="stylesheet" href="app.css"></head>
-<body>
-<div class="app">
-  <header class="panel">
-    <span class="brand"><i></i>lcdmuse</span>
-    <span class="pill">中文</span>
-    <div class="grow"></div>
-    <span class="pill num" id="ver">—</span>
-  </header>
-
-  <nav class="panel" id="nav"></nav>
-
-  <main class="panel">
-    <div class="title"><h1 id="cur">当前设备</h1><span class="tag" id="curMeta"></span></div>
-    <table class="kv"><tbody id="kv"></tbody></table>
-    <div class="actions">
-      <button class="primary" id="pause">暂停 / 继续</button>
-      <button id="pet">桌宠</button>
-      <button id="rename">重命名设备</button>
-    </div>
-  </main>
-
-  <aside class="panel">
-    <h2>屏幕预览</h2>
-    <div class="screen" id="screen"><span class="empty">等待首帧…</span></div>
-    <div class="legend" id="legend"></div>
-    <div class="chartbox">
-      <div class="cap"><span>帧率 · 最近 60 秒</span><span class="num" id="chartMax">—</span></div>
-      <canvas id="chart" width="600" height="112"></canvas>
-    </div>
-  </aside>
-
-  <footer class="panel">
-    <span id="status">…</span><span class="grow"></span><span id="mcp">MCP：—</span>
-  </footer>
-</div>
-
-<div class="modal" id="modal" hidden>
-  <div class="sheet">
-    <div class="mhead"><b id="mtitle">选择</b><button class="x" id="mclose">×</button></div>
-    <div class="mbody" id="mbody"></div>
-    <div class="mfoot" id="mfoot"></div>
-  </div>
-</div>
-
-<div class="toast" id="toast" hidden></div>
-<script src="app.js"></script>
-</body></html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lcdmuse · 副屏控制台</title><link rel="icon" href="/favicon.png"><link rel="stylesheet" href="app.css"></head><body>
+<header><div class="wrap top"><div class="brand"><i class="mark" aria-hidden="true"></i>lcdmuse</div><div class="topmeta"><span>副屏控制台</span><span class="mono" id="ver"></span></div></div></header>
+<div class="wrap"><main>
+<div class="heading"><div><label class="kicker" for="device">切换设备</label><h1><span class="device-select"><select id="device" disabled><option>正在连接…</option></select></span></h1></div><button class="edit" id="rename" disabled>重命名</button></div>
+<div class="layout"><section aria-labelledby="previewtitle">
+<div class="panelhead"><h2 id="previewtitle">屏幕预览</h2><span id="status" class="indicator">连接中</span></div>
+<div class="frame"><div class="screen" id="screen">等待首帧…</div></div>
+<div class="caption"><div><strong id="scene">—</strong><span class="mono" id="geometry"></span></div>
+<div class="buttons"><button id="pause" class="control" disabled>暂停推帧</button><button id="expand" class="control" disabled>放大预览</button></div></div>
+<div class="performance"><div><span class="group-label">实际推帧率</span><strong class="mono" id="fps">—</strong> <small>FPS</small></div><div class="graph"><div class="graph-label">最近 60 秒 <span id="peak"></span></div><canvas id="chart" width="640" height="56" aria-label="最近一分钟实际推帧率曲线"></canvas></div></div>
+</section><aside aria-labelledby="settings"><div class="panelhead"><h2 id="settings">显示设置</h2><button class="textbtn" id="import">导入主题</button></div>
+<p class="group-label">主题</p><div class="choices" id="choices" role="group" aria-label="选择主题"></div>
+<div class="setting"><label for="rate">推帧上限</label><select id="rate" disabled><option value="auto">自动（不限速）</option><option value="3">3 FPS</option><option value="5">5 FPS</option><option value="10">10 FPS</option><option value="15">15 FPS</option><option value="30">30 FPS</option><option value="custom">自定义…</option></select></div>
+<div class="setting"><div><strong>桌宠</strong><small id="petname"></small></div><button class="switch" role="switch" aria-label="显示桌宠" id="pet" disabled></button></div>
+<div class="setting"><strong>底图 <small>所有屏幕</small></strong><button id="bg" class="textbtn">主题自带</button></div>
+<details class="details"><summary>设备信息</summary><dl><dt>驱动</dt><dd id="driver"></dd><dt>设备型号</dt><dd id="model"></dd><dt>已推送</dt><dd id="frames"></dd><dt>配置文件</dt><dd id="config"></dd><dt>插件目录</dt><dd id="drivers"></dd></dl></details></aside></div></main>
+<footer><span id="mcp"></span><div class="buttons"><button class="textbtn" id="plugins">插件目录</button><button class="textbtn" id="logs">日志</button><button class="textbtn" id="quit">退出程序</button></div></footer></div>
+<dialog id="dialog"><form method="dialog"><div class="dialog-head"><h2 id="dialogTitle"></h2><button value="cancel" aria-label="关闭">×</button></div><div id="dialogBody"></div></form></dialog>
+<dialog id="zoom"><div class="bar"><b>屏幕预览</b><button class="control" id="closezoom">关闭</button></div><img alt="放大的副屏画面"></dialog>
+<div class="toast" role="status" id="toast" hidden></div><script src="app.js"></script></body></html>

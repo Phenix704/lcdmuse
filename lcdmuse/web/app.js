@@ -1,236 +1,213 @@
-let selected = 0, history = [], historyFor = -1, lastFrames = -1;
-
+"use strict";
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c =>
-  ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let state = {devices: []}, themes = [], selected = null;
+let statusRequest = 0, previewFrame = -1, previewURL = "", previewVersion = 0;
+let stopped = false, samples = [], sampleTime = -Infinity, toastTimer;
 
-function token(){
-  const m = document.querySelector('meta[name="lcdmuse-token"]');
-  return m ? m.content : "";
+function device() { return state.devices[selected]; }
+function message(text) {
+  $("toast").textContent = text;
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("toast").hidden = true; }, 4000);
 }
-
-async function api(path, body){
-  const h = {"Content-Type":"application/json"};
-  const tk = token(); if (tk) h["X-LCDMUSE-Token"] = tk;
-  const r = await fetch(path, body ? {method:"POST", headers:h,
-    body: JSON.stringify(body)} : undefined);
-  return r.json();
+async function api(path, body) {
+  const headers = {"Content-Type":"application/json", "X-LCDMUSE-Token":document.querySelector('meta[name="lcdmuse-token"]').content};
+  const response = await fetch("/api/" + path, body === undefined ? {cache:"no-store"} :
+    {method:"POST", headers, body:JSON.stringify(body)});
+  const result = await response.json();
+  if (!response.ok || result.ok === false && !result.cancelled) throw Error(result.error || "请求失败");
+  return result;
 }
-
-// ── 弹层（换主题 / 换底图 都用它，不再用浏览器 prompt）────────────────
-function openModal(title, bodyHTML, footHTML = ""){
-  $("mtitle").textContent = title;
-  $("mbody").innerHTML = bodyHTML;
-  $("mfoot").innerHTML = footHTML;
-  $("modal").hidden = false;
+function action(element, handler, event = "click") {
+  element.addEventListener(event, async e => {
+    try { await handler(e); } catch (error) { message(error.message); }
+  });
 }
-function closeModal(){ $("modal").hidden = true; $("mbody").innerHTML = ""; }
-function toast(msg, bad){
-  const t = $("toast");
-  t.textContent = msg;
-  t.className = "toast" + (bad ? " bad" : "");
-  t.hidden = false;
-  clearTimeout(t._h);
-  t._h = setTimeout(() => { t.hidden = true; }, 3800);
+function resetPreview() {
+  previewVersion++;
+  previewFrame = -1;
+  $("screen").textContent = device() ? "等待首帧…" : "没有连接的屏幕";
+  $("expand").disabled = true;
+  $("zoom").querySelector("img").removeAttribute("src");
+  if (previewURL) URL.revokeObjectURL(previewURL);
+  previewURL = "";
+  samples = [];
+  sampleTime = -Infinity;
 }
-
-// ── 交互都挂在容器上：nav 每秒重建也不会丢事件 ────────────────────────
-$("nav").addEventListener("click", async ev => {
-  const el = ev.target.closest("[data-act]");
-  if (!el) return;
-  const act = el.dataset.act;
-  if (act === "device"){ selected = +el.dataset.i; await api("/api/select", {index:selected}); tick(); }
-  else if (act === "pet") togglePet();
-  else if (act === "theme") openThemePicker();
-  else if (act === "bg") openBgPicker();
-  else if (act === "plugins") openPath("plugins");
-  else if (act === "logs") openPath("logs");
-  else if (act === "quit") quit();
-});
-
-$("mclose").onclick = closeModal;
-$("modal").addEventListener("click", ev => { if (ev.target.id === "modal") closeModal(); });
-document.addEventListener("keydown", ev => { if (ev.key === "Escape") closeModal(); });
-
-async function openPath(target){
-  const r = await api("/api/open", {target});
-  if (r.ok) toast("已打开：" + r.path);
-  else toast("打不开：" + (r.error || r.path), true);
+async function refreshPreview() {
+  if (stopped) return;
+  const d = device(), version = previewVersion, start = performance.now();
+  let delay = 750;
+  try {
+    if (!document.hidden && d && d.frames > 0 && (d.running && !d.paused || d.frames !== previewFrame)) {
+      delay = 1000 / Math.min(15, Math.max(2, (d.fps || 3) * 1.6));
+      const response = await fetch("/api/preview?i=" + selected + "&format=jpeg&after=" + previewFrame, {cache:"no-store"});
+      if (response.status === 200 && version === previewVersion) {
+        const url = URL.createObjectURL(await response.blob());
+        const image = new Image();
+        image.alt = d.alias + "的当前画面";
+        image.src = url;
+        try { await image.decode(); } catch (error) { URL.revokeObjectURL(url); throw error; }
+        if (version !== previewVersion) { URL.revokeObjectURL(url); return; }
+        $("screen").replaceChildren(image);
+        if ($("zoom").open) $("zoom").querySelector("img").src = url;
+        if (previewURL) URL.revokeObjectURL(previewURL);
+        previewURL = url;
+        previewFrame = Number(response.headers.get("X-LCDMUSE-Frame"));
+        $("expand").disabled = false;
+      }
+    }
+  } catch { delay = 1000; }
+  finally { if (!stopped) setTimeout(refreshPreview, Math.max(15, delay - (performance.now() - start))); }
 }
-
-function render(s){
-  $("ver").textContent = "v" + s.version;
-  const devs = s.devices || []; window.__devs = devs;
-  if (selected >= devs.length) selected = 0;
-  const d = devs[selected] || {};
-
-  $("nav").innerHTML =
-    `<h6>设备</h6>` +
-    devs.map((x,i) => `<div class="item ${i===selected?"on":""}" data-act="device" data-i="${i}" title="${esc(x.alias)}">
-        <span class="dotrow"><i class="dot ${x.error?"bad":(x.running?"":"off")}"></i></span>
-        <span class="txt">${esc(x.alias)}</span>
-        <span class="sub num">${x.fps.toFixed(1)}</span></div>`).join("") +
-    `<div class="sep"></div><h6>显示</h6>
-       <div class="item" data-act="theme" title="选一个主题插件">主题<span class="sub">${esc(s.theme || "测试卡")}</span></div>
-       <div class="item" data-act="bg" title="图片 / GIF / 视频">底图<span class="sub">${s.background ? "自定义" : "主题自带"}</span></div>
-     <div class="sep"></div><h6>系统</h6>
-       <div class="item" data-act="plugins">插件目录</div>
-       <div class="item" data-act="logs">日志</div>
-       <div class="item" data-act="quit">退出</div>
-     <div class="footnote">${devs.length} 台设备 · 插件从用户目录自动加载</div>`;
-
-  $("cur").textContent = d.alias ? d.alias : "没有探测到设备";
-  $("curMeta").textContent = d.size ? `${d.size[0]}×${d.size[1]} · ${d.plugin||""}` : "接上屏或先跑 lcdmuse probe";
-
-  $("kv").innerHTML = [
-    ["驱动", d.plugin || "—"],
-    ["设备自报", d.device || "—"],
-    ["帧率", `${(d.fps ?? 0).toFixed(1)} fps`],
-    ["桌宠", d.pet ? d.pet : "关闭"],
-    ["主题", s.theme ? s.theme : "测试卡"],
-    ["底图", s.background ? s.background : "主题自带"],
-    ["配置", s.config_path || "—"],
-    ["插件目录", s.user_drivers || "—"],
-  ].map(([k,v]) => `<tr><td>${k}</td><td class="num" style="word-break:break-all">${esc(v)}</td></tr>`).join("");
-
-  const screen = $("screen");
-  if (d.frames !== undefined && d.frames !== lastFrames && d.frames > 0){
-    lastFrames = d.frames;
-    let img = screen.querySelector("img");
-    if (!img){ screen.innerHTML = ""; img = document.createElement("img"); screen.appendChild(img); }
-    img.src = `/api/preview?i=${selected}&t=${d.frames}`;
-  } else if (d.frames === 0 && !screen.querySelector("img")) {
-    screen.innerHTML = `<span class="empty">等待首帧…</span>`;
-  }
-
-  $("pet").textContent = d.pet ? "桌宠：开" : "桌宠：关";
-  $("pet").classList.toggle("primary", !!d.pet);
-
-  $("legend").innerHTML = [
-    ["状态", d.error ? "异常：" + esc(d.error.slice(0,30)) : (d.paused ? "已暂停" : (d.running ? "运行中" : "未连接"))],
-    ["分辨率", d.size ? `${d.size[0]}×${d.size[1]}` : "—"],
-  ].map(([k,v]) => `<span>${k}</span><span class="num">${v}</span>`).join("");
-
-  if (historyFor !== selected){ historyFor = selected; history = []; lastFrames = -1; }
-  history.push(d.fps || 0);
-  if (history.length > 60) history.shift();
-  drawChart();
-
-  $("status").innerHTML = `<b>${devs.length}</b> 台设备 · 当前 <b class="num">${(d.fps ?? 0).toFixed(1)}</b> fps`;
-  const mcp = s.mcp || {};
-  $("mcp").innerHTML = mcp.ready
-    ? `MCP：就绪 · <b class="num">${mcp.tools ?? 0}</b> 个工具`
-    : "MCP：未就绪";
-}
-
-function drawChart(){
+function drawChart(fps) {
+  const now = performance.now();
+  if (now - sampleTime < 900) return;
+  sampleTime = now;
+  samples.push({time:now, fps});
+  samples = samples.filter(s => s.time >= now - 60000);
+  const peak = Math.max(0, ...samples.map(s => s.fps)), scale = Math.max(1, peak);
+  $("peak").textContent = "峰值 " + peak.toFixed(1);
   const c = $("chart"), g = c.getContext("2d");
-  const w = c.width, h = c.height;
-  g.clearRect(0,0,w,h);
-  const peak = Math.max(1, ...history);
-  $("chartMax").textContent = "峰值 " + peak.toFixed(1) + " fps";
-  g.strokeStyle = "rgba(135,152,171,.18)"; g.lineWidth = 1;
-  g.beginPath(); g.moveTo(0, h - 1); g.lineTo(w, h - 1); g.stroke();
-  g.beginPath(); g.moveTo(0, h / 2); g.lineTo(w, h / 2); g.stroke();
-  if (history.length < 2) return;
-  const step = w / Math.max(1, history.length - 1);
-  g.beginPath();
-  history.forEach((v,i) => {
-    const x = i * step, y = h - 4 - (v / peak) * (h - 12);
-    i ? g.lineTo(x,y) : g.moveTo(x,y);
+  g.clearRect(0, 0, c.width, c.height);
+  g.strokeStyle = "#d7d8ce";
+  g.beginPath(); g.moveTo(0, c.height-2); g.lineTo(c.width, c.height-2); g.stroke();
+  g.strokeStyle = "#627853"; g.lineWidth = 2; g.beginPath();
+  samples.forEach((s,i) => {
+    const x = c.width * (1 - (now - s.time)/60000), y = c.height-3 - s.fps/scale*(c.height-8);
+    if (i === 0) g.moveTo(x,y); else g.lineTo(x,y);
   });
-  g.strokeStyle = "#3fbfe0"; g.lineWidth = 2; g.lineJoin = "round"; g.stroke();
-  g.lineTo(w, h); g.lineTo(0, h); g.closePath();
-  g.fillStyle = "rgba(63,191,224,.14)"; g.fill();
+  g.stroke();
 }
-
-async function tick(){ try{ render(await api("/api/status")); }catch(e){ $("status").textContent = "与本地服务断开：" + e; } }
-
-async function togglePet(){
-  const r = await api("/api/pet", {index: selected});
-  toast(r.ok ? (r.enabled ? `已在当前设备打开桌宠：${r.pet || ""}` : "已关闭当前设备的桌宠") : "切换失败", !r.ok);
-  tick();
+function render() {
+  const devices = state.devices, d = device();
+  const signature = JSON.stringify(devices.map(x => x.alias));
+  if ($("device").dataset.list !== signature) {
+    const options = devices.map((x,i) => new Option(x.alias || x.plugin, i));
+    $("device").replaceChildren(...(options.length ? options : [new Option("未发现设备","")]));
+    $("device").dataset.list = signature;
+  }
+  $("device").value = d ? String(selected) : "";
+  $("device").disabled = !d;
+  for (const id of ["pause","pet","rate","rename"]) $(id).disabled = !d;
+  $("ver").textContent = "v" + state.version;
+  $("status").textContent = d?.error || (d?.paused ? "已暂停" : d?.running ? "正在推帧" : "未连接");
+  $("status").dataset.paused = String(!d?.running || d.paused || !!d.error);
+  $("screen").title = "控制台预览最多每秒取样 15 次；下方数值统计驱动实际完成的写入";
+  $("pause").textContent = d?.paused ? "继续推帧" : "暂停推帧";
+  $("pet").setAttribute("aria-checked", String(!!d?.pet));
+  $("petname").textContent = d?.pet || "关闭";
+  $("scene").textContent = d ? themes.find(t => t.id === d.theme)?.name || d.theme || "测试卡" : "—";
+  $("geometry").textContent = d?.size?.[0] ? d.size.join(" × ") : "";
+  $("screen").style.aspectRatio = d?.size?.[0] && d.size[1] ? d.size.join(" / ") : "2";
+  const fps = d?.running && !d.paused ? d.fps || 0 : 0;
+  $("fps").textContent = d ? fps.toFixed(1) : "—";
+  drawChart(fps);
+  const rate = String(d?.target_fps ?? "auto");
+  if (![...$("rate").options].some(o => o.value === rate)) $("rate").add(new Option(rate + " FPS", rate), $("rate").lastElementChild);
+  $("rate").value = rate;
+  $("bg").textContent = state.background?.split(/[\\/]/).pop() || "主题自带";
+  $("config").textContent = state.config_path;
+  $("drivers").textContent = state.user_drivers;
+  $("frames").textContent = d ? d.frames.toLocaleString() + " 帧" : "—";
+  $("driver").textContent = d?.plugin || "—";
+  $("model").textContent = d?.device || "—";
+  $("mcp").textContent = devices.length + " 台设备 · MCP " + (state.mcp.ready ? "就绪" : "未就绪");
+  for (const b of $("choices").children) {
+    const on = !!d && b.dataset.id === d.theme;
+    b.disabled = !d;
+    b.setAttribute("aria-pressed", String(on));
+    b.querySelector(".check").hidden = !on;
+  }
 }
-
-async function openThemePicker(){
-  let data = {themes: []};
-  try { data = await api("/api/themes"); } catch(e) {}
-  const list = data.themes || [];
-  const devName = ((window.__devs || [])[selected] || {}).alias || `设备 ${selected + 1}`;
-  const rows = [`<div class="opt" data-id=""><b>测试卡</b><span>不套主题，只画指标</span></div>`]
-    .concat(list.map(t => `<div class="opt" data-id="${esc(t.id)}">
-        <b>${esc(t.name || t.id)}</b>
-        <span>${esc(t.id)}${t.has_mask ? " · 带蒙版" : ""} · ${t.size ? t.size.join("×") : ""}</span></div>`))
-    .concat([
-      `<div class="opt install" data-install="dir"><b>＋ 载入主题文件夹…</b><span>选一个含 theme.yaml 的文件夹，拷进用户主题目录</span></div>`,
-      `<div class="opt install" data-install="zip"><b>＋ 载入主题压缩包…</b><span>选 .zip（顶层或里面带 theme.yaml 都行）</span></div>`,
-    ]);
-  openModal(`换主题 · ${esc(devName)}`, rows.join(""),
-    `<button class="primary" id="mok">关闭</button>`);
-  $("mok").onclick = closeModal;
-  $("mbody").querySelectorAll(".opt[data-install]").forEach(el => {
-    el.onclick = async () => {
-      toast("正在打开选择框…");
-      const r = await api("/api/install-theme", {mode: el.dataset.install});
-      if (!r.ok){ if (!r.cancelled) toast("载入失败：" + (r.error || ""), true); return; }
-      closeModal();
-      toast("已载入主题：" + r.installed);
-      openThemePicker();
-      tick();
-    };
+async function refresh() {
+  const id = ++statusRequest;
+  const update = await api("status");
+  if (id !== statusRequest || stopped) return;
+  const previous = device()?.plugin;
+  state = update;
+  if (!device()) selected = state.devices[state.selected] ? state.selected : 0;
+  if (previous !== device()?.plugin) resetPreview();
+  render();
+}
+async function poll() {
+  if (stopped) return;
+  try { await refresh(); } catch { $("status").textContent = "本地服务已断开"; }
+  if (!stopped) setTimeout(poll, document.hidden ? 3000 : 1000);
+}
+async function loadThemes() {
+  const data = await api("themes");
+  themes = [...data.themes, {id:"", name:"测试卡"}];
+  $("choices").replaceChildren();
+  for (const t of themes) {
+    const b = document.createElement("button");
+    b.className = "choice"; b.dataset.id = t.id;
+    const thumbnail = document.createElement("span");
+    thumbnail.className = "thumbnail";
+    if (["deepsea","neon-harbor","bezel-mask"].includes(t.id)) {
+      const img = new Image(); img.src = "thumb-" + t.id + ".png"; img.alt = ""; thumbnail.append(img);
+    }
+    const label = document.createElement("b"); label.textContent = t.name || t.id;
+    const check = document.createElement("span"); check.className = "check"; check.textContent = "✓"; check.hidden = true;
+    b.append(thumbnail, label, check); b.disabled = !device();
+    action(b, async () => { await api("theme",{index:selected,id:t.id}); await refresh(); });
+    $("choices").append(b);
+  }
+  if (state.version) render();
+}
+function show(title, contents) {
+  $("dialogTitle").textContent = title; $("dialogBody").replaceChildren(...contents);
+  $("dialog").showModal();
+}
+function dialogButton(label, fn) {
+  const b = document.createElement("button"); b.type = "button"; b.className = "control"; b.textContent = label;
+  action(b, async () => {
+    b.disabled = true;
+    try { await fn(); if (stopped) return; $("dialog").close(); await refresh(); } finally { b.disabled = false; }
   });
-  $("mbody").querySelectorAll(".opt[data-id]").forEach(el => {
-    el.onclick = async () => {
-      const id = el.dataset.id;
-      const r = await api("/api/theme", {id, index: selected});
-      closeModal();
-      toast(r.ok ? (id ? "已切到主题 " + id : "已切回测试卡") : "切换失败", !r.ok);
-      tick();
-    };
+  return b;
+}
+function editValue(title, value, numeric, save) {
+  const input = document.createElement("input"); input.type = numeric ? "number" : "text";
+  input.value = value; input.setAttribute("aria-label",title);
+  if (numeric) { input.min = "0"; input.step = "any"; input.required = true; }
+  const submit = dialogButton("保存", async () => {
+    if (numeric && (!Number.isFinite(input.valueAsNumber) || input.valueAsNumber <= 0)) throw Error("请输入大于零的帧率");
+    await save(numeric ? input.valueAsNumber : input.value.trim());
   });
+  input.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); submit.click(); } };
+  show(title, [input,submit]); input.select();
 }
-
-async function openBgPicker(){
-  const s = await api("/api/status");
-  const cur = s.background || "";
-  openModal("换底图", `
-    <div class="opt" data-mode="theme"><b>主题自带</b><span>清空自定义底图，回到主题里的那张</span></div>
-    <div class="opt" data-mode="file"><b>＋ 载入图片 / GIF / 视频…</b><span>打开系统文件对话框挑一个文件</span></div>
-    <div class="hint">当前：${cur ? esc(cur) : "主题自带"}</div>`,
-    `<button class="primary" id="mok">关闭</button>`);
-  $("mok").onclick = closeModal;
-  $("mbody").querySelector('[data-mode="theme"]').onclick = async () => {
-    const r = await api("/api/background", {path: ""});
-    closeModal(); toast(r.ok ? "已回到主题自带的底图" : "设置失败", !r.ok); tick();
-  };
-  $("mbody").querySelector('[data-mode="file"]').onclick = async () => {
-    toast("正在打开文件选择框…");
-    const r = await api("/api/pick-file", {});
-    if (!r.ok){ if (!r.cancelled) toast("打开文件框失败：" + (r.error || ""), true); return; }
-    const res = await api("/api/background", {path: r.path});
-    closeModal(); toast(res.ok ? "底图已换：" + r.path.split(/[\\/]/).pop() : "设置失败", !res.ok); tick();
-  };
-
-}
-
-async function quit(){ await api("/api/quit", {}); document.body.innerHTML =
-  `<div style="padding:40px;color:#8798ab;font:13px 'Microsoft YaHei UI'">已退出，设备已释放。</div>`; }
-
-$("pause").onclick = async () => { await api("/api/pause", {}); tick(); };
-$("pet").onclick = togglePet;
-$("rename").onclick = async () => {
-  const s = await api("/api/status");
-  const d = (s.devices||[])[selected]; if (!d) return;
-  openModal("重命名设备", `
-    <div class="pathrow"><input id="newname" value="${esc(d.alias)}" placeholder="留空恢复默认"></div>`,
-    `<button class="primary" id="mok">保存</button><button id="mcancel">取消</button>`);
-  $("mcancel").onclick = closeModal;
-  $("mok").onclick = async () => {
-    const name = $("newname").value.trim();
-    await api("/api/rename", {index: selected, name});
-    closeModal(); tick();
-  };
-  $("newname").focus(); $("newname").select();
-};
-
-tick(); setInterval(tick, 1000);
+action($("device"), async () => {
+  selected = Number($("device").value);
+  resetPreview(); render();
+  await api("select",{index:selected}); await refresh();
+}, "change");
+action($("rate"), async () => {
+  const index = selected, value = $("rate").value;
+  const save = target_fps => api("rate",{index,target_fps});
+  if (value === "custom") { render(); editValue("自定义推帧上限（FPS）", device().target_fps === "auto" ? 5 : device().target_fps, true, save); }
+  else { try { await save(value === "auto" ? value : Number(value)); } finally { await refresh(); } }
+}, "change");
+action($("rename"), () => {
+  const index = selected;
+  editValue("重命名设备", device().alias, false, name => api("rename",{index,name}));
+});
+action($("pause"), async () => { await api("pause",{index:selected,paused:!device().paused}); await refresh(); });
+action($("pet"), async () => { await api("pet",{index:selected,enabled:!device().pet}); await refresh(); });
+action($("import"), () => show("导入主题",["dir","zip"].map((mode,i) => dialogButton(i ? "选择 ZIP 压缩包" : "选择主题文件夹", async () => {
+  const result = await api("install-theme",{mode}); if (!result.cancelled) await loadThemes();
+}))));
+action($("bg"), () => show("所有屏幕的底图",[
+  dialogButton("使用主题自带底图", () => api("background",{path:""})),
+  dialogButton("选择图片或视频", async () => { const file = await api("pick-file",{}); if (file.ok) await api("background",{path:file.path}); })
+]));
+for (const target of ["plugins","logs"]) action($(target), () => api("open",{target}));
+action($("expand"), () => { $("zoom").querySelector("img").src = previewURL; $("zoom").showModal(); });
+$("closezoom").onclick = () => $("zoom").close();
+action($("quit"), () => show("退出并释放设备？",[dialogButton("退出程序", async () => {
+  await api("quit",{}); stopped = true; $("dialog").close(); document.body.textContent = "已退出，设备已释放。";
+})]));
+loadThemes().catch(e => message(e.message));
+poll(); refreshPreview();

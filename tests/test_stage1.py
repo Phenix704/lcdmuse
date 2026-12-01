@@ -328,6 +328,27 @@ def test_player_pet_toggle(tmp_path):
     assert p.toggle_pet() == "whale-girl"
 
 
+def test_rate_modes_and_persistence(tmp_path):
+    from lcdmuse.config import Config
+    cfg = _cfg(tmp_path)
+    cfg.path = tmp_path / "lcdmuse.yaml"
+    cfg.drivers["left"] = {"target_fps": 3, "jpeg_quality": 88}
+    left = Player(cfg, "left", interval=None)
+    right = Player(cfg, "right", interval=None)
+    assert left.interval == 1 / 3
+    assert right.interval == 0
+    left.set_rate("auto")
+    assert left.interval == 0
+    assert Config.load(cfg.path).driver_config("left") == {"target_fps": "auto", "jpeg_quality": 88}
+    left.set_rate(4.5)
+    assert left.interval == 1 / 4.5
+    assert right.interval == 0
+    for invalid in (False, 0, -1, "nan", "inf"):
+        with pytest.raises(ValueError):
+            left.set_rate(invalid)
+    assert Config.load(cfg.path).driver_config("left")["target_fps"] == 4.5
+
+
 @pytest.mark.parametrize(("plugin_id", "expected"), [
     ("", {"left", "right"}),
     ("right", {"right"}),
