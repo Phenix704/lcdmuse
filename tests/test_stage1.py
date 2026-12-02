@@ -345,19 +345,81 @@ def test_resume_wakes_a_low_rate_player(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("direction", [-1, 1])
-def test_roaming_pet_walks_in_on_destination_only(direction):
+@pytest.mark.parametrize("source_fps,dest_fps", [(4, 70), (70, 4)])
+def test_roaming_pet_walks_in_on_destination_only(direction, source_fps, dest_fps, monkeypatch):
+    from math import ceil
     from lcdmuse.roam import RoamingPet
+
     pet = Pet.load(REPO / "pets" / "whale-girl-webm")
-    roamer = RoamingPet(pet, order=["left", "right"], direction=direction, mood=False)
-    roamer.x = 1.06 if direction > 0 else -0.06
-    roamer._action = "walk"
-    roamer._last, roamer._since_hop, roamer._next_ambient = 100, 30, 120
-    assert roamer.draw_on("left", 960, 480, 0, now=100.1) is None
-    x = roamer.x
-    assert roamer.current == "right"
-    assert roamer.draw_on("right", 960, 480, 1, now=100.2) is not None
-    assert (roamer.x - x) * direction > 0
-    assert roamer.snapshot()["action"] == "walk"
+    # 宽素材、偏在一侧的角色，与鲸鱼娘的帧布局相同。
+    frame = _Img.new("RGBA", (120, 80))
+    frame.paste("white", (2, 0, 94, 80))
+    monkeypatch.setattr(pet, "frame_at", lambda now, step: frame)
+    roamer = RoamingPet(pet, order=["a", "b"], direction=direction, mood=False)
+    now = 100.0
+    roamer._last, roamer._since_hop = now, roamer.dwell
+    widths = {4: (1480, 720), 70: (930, 480)}
+    for device, fps in [("a", source_fps), ("b", dest_fps)]:
+        w, h = widths[fps]
+        max_step = ceil(w * roamer.speed / fps)
+        previous = None
+        for step in range(20 * fps):
+            now += 1 / fps
+            draw = roamer.draw_on(device, w, h, step, now=now, fit_height=1)
+            if draw is None:
+                assert device == "a" and roamer.current == "b"
+                remaining = w - previous.x if direction > 0 else previous.x + previous.sprite.width
+                assert 0 <= remaining <= max_step
+                break
+            if previous:
+                assert 0 <= (draw.x - previous.x) * direction <= max_step
+            elif device == "a":
+                assert abs(draw.x + draw.sprite.width / 2 - w / 2) <= max_step
+            else:
+                visible = draw.x + draw.sprite.width if direction > 0 else w - draw.x
+                assert 0 <= visible <= max_step
+                roamer.set_activity("working", seconds=15, now=now)
+            previous = draw
+            if device == "b":
+                assert roamer.draw_on("a", *widths[source_fps], step, now=now) is None
+                if draw.x >= 0 and draw.x + draw.sprite.width <= w and roamer._action == "work":
+                    break
+        else:
+            pytest.fail(f"桌宠未能顺利走出或走入 {device}")
+
+
+def test_roaming_pet_turn_keeps_visible_center(monkeypatch):
+    from lcdmuse.roam import RoamingPet
+
+    pet = Pet.load(REPO / "pets" / "whale-girl-webm")
+    frame = _Img.new("RGBA", (120, 80))
+    frame.paste("white", (2, 0, 62, 80))
+    monkeypatch.setattr(pet, "frame_at", lambda now, step: frame)
+    roamer = RoamingPet(pet, order=["a"], direction=-1, mood=False)
+    roamer._last, roamer._action, roamer._next_ambient = 100, "walk", 140
+    positions = []
+    for step in range(280):
+        draw = roamer.draw_on("a", 960, 480, step, now=100 + step / 30)
+        left, _, right, _ = draw.sprite.getchannel("A").getbbox()
+        assert 0 <= draw.x + left < draw.x + right <= 960
+        positions.append(draw.x + (left + right) / 2)
+    assert min(positions) < positions[0] and min(positions) < positions[-1]
+    assert max(abs(a - b) for a, b in zip(positions, positions[1:], strict=False)) <= 3
+
+
+@pytest.mark.parametrize("x", [-16, -12, -3, 0, 28, 32])
+def test_roaming_pet_composition_clips_at_edges(x):
+    from PIL import ImageChops
+    from lcdmuse.compose import Composition
+    from lcdmuse.roam import PetDraw
+
+    pet = Pet.load(REPO / "pets" / "whale-girl-webm")
+    comp = Composition(pet=pet)
+    sprite = _Img.new("RGBA", (16, 8), "magenta")
+    background = comp.render((32, 32), now=100, metrics={}, hide_pet=True)
+    actual = comp.render((32, 32), now=100, metrics={}, pet_draw=PetDraw(sprite, x, 10))
+    expected = (max(0, x), 10, min(32, x + 16), 18) if -16 < x < 32 else None
+    assert ImageChops.difference(actual, background).getbbox() == expected
 
 
 def test_rate_modes_and_persistence(tmp_path):

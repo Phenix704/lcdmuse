@@ -21,6 +21,7 @@ from lcdmuse.config import log
 from lcdmuse.media import MediaSource
 from lcdmuse.metrics import get_hub
 from lcdmuse.pet import Pet
+from lcdmuse.roam import PetDraw
 from lcdmuse.render.demo import render_demo
 from lcdmuse.theme import Theme
 
@@ -125,7 +126,7 @@ class Composition:
     def render(self, size: tuple[int, int], now: float | None = None,
                metrics: Mapping[str, Any] | None = None,
                step: int | None = None,
-               pet_draw: tuple[Image.Image, int, int] | None = None,
+               pet_draw: PetDraw | None = None,
                hide_pet: bool = False) -> Image.Image:
         import time
         now = now if now is not None else time.time()
@@ -147,8 +148,8 @@ class Composition:
                     sprite = pet_draw.sprite
                     if canvas.mode != "RGB":
                         canvas = canvas.convert("RGB")
-                    canvas.paste(sprite, (max(0, px), max(0, py)), sprite)
-                    if getattr(pet_draw, "bubble", ""):
+                    canvas.paste(sprite, (px, py), sprite)
+                    if pet_draw.bubble and 0 <= px + sprite.width // 2 < canvas.width:
                         _draw_bubble(canvas, px, py, sprite.width, pet_draw.bubble)
                     return canvas
                 sprite = self.pet.frame_at(now, step=step)

@@ -78,7 +78,7 @@ class RoamingPet:
     pet: Pet
     order: list[str] = field(default_factory=list)     # 屏幕顺序（插件 id）
     index: int = 0                                     # 当前在哪块屏
-    x: float = 0.04                                    # 归一化水平位置（0~1）
+    x: float = 0.5                                     # 角色可见部分的中心，占画布宽度的比例
     direction: int = 1                                 # +1 向右、-1 向左
     speed: float = 0.09                                # 每秒移动画布宽度的比例
     dwell: float = 40.0                                # 一块屏待多久后考虑换屏
@@ -95,6 +95,8 @@ class RoamingPet:
     _bubble_until: float = field(default=0.0, repr=False)
     _next_ambient: float = field(default=0.0, repr=False)
     _idle_since: float = field(default=0.0, repr=False)
+    _travel: str = field(default="", repr=False)       # leaving → arrival → entering
+    _last_fit: tuple | None = field(default=None, init=False, repr=False)
     enabled: bool = True                   # 全局开关：关掉就是纯主题（仍然只有一只）
     mood: Any = None                       # PetMood：养成数据（可空，不影响基本活动）
 
@@ -121,8 +123,9 @@ class RoamingPet:
         state, phrase = ACTIVITY.get(kind, ("idle", ""))
         self._activity = state
         self._activity_until = now + max(1.0, seconds)
-        self._action = state
-        self._action_until = self._activity_until
+        if not self._travel:
+            self._action = state
+            self._action_until = self._activity_until
         self._next_ambient = self._activity_until
         self.say(text or phrase, seconds=min(6.0, seconds), now=now)
 
@@ -134,13 +137,11 @@ class RoamingPet:
         self._bubble_until = now + seconds
 
     # ── 内部时钟 ────────────────────────────────────────────────────────
-    def _tick(self, now: float) -> None:
-        if not self.order:
-            return
+    def _tick(self, now: float) -> float:
         if self._last <= 0:
             self._last = now
             self._next_ambient = now + random.uniform(0.5, 2.0)
-            return
+            return 0.0
         dt = min(0.5, max(0.0, now - self._last))
         self._last = now
         self._since_hop += dt
@@ -148,14 +149,19 @@ class RoamingPet:
         mood = self._mood()
         if mood is not None:
             mood.tick(now)
-            if mood.hungry and not self._activity and random.random() < dt / 45.0:
+            if mood.hungry and not self._activity and not self._travel and random.random() < dt / 45.0:
                 self.say("我饿……", seconds=4.0, now=now)
                 self._action, self._action_until = "eat", now + 6.0
 
         if self._activity and now >= self._activity_until:
             self._activity = ""
 
-        if now >= self._next_ambient and not self._activity:
+        if self._travel or self._activity:
+            return dt
+        if len(self.order) > 1 and self._since_hop >= max(self.dwell, self.min_stay):
+            self._travel = "leaving"
+            self._action = "walk"
+        elif now >= self._next_ambient:
             if self._idle_since and now - self._idle_since > DOZE_AFTER:
                 self._action, self._action_until = "nap", now + random.uniform(10, 25)
                 self._next_ambient = self._action_until
@@ -163,29 +169,40 @@ class RoamingPet:
             else:
                 self._start_ambient(now)
 
-        if self._action == "walk":
-            self.x += self.speed * dt * self.direction
-            edge = 1.06                                  # 整只走到画面外才算「走出去」
-            if (self.direction > 0 and self.x >= edge) or (self.direction < 0 and self.x <= -0.06):
-                if len(self.order) > 1 and self._since_hop >= self.min_stay:
-                    # 真的换屏：从另一块屏的同一侧边缘走进来，不是瞬间跳到左边
-                    if self.x >= edge:
-                        self._hop(1, enter="left")
-                    else:
-                        self._hop(-1, enter="right")
-                else:
-                    # 只有一块屏（或者刚换过屏）就到边掉头：停在可见边缘，不要半只滑出去
-                    self.x = min(0.94, max(0.0, self.x))
-                    self.direction *= -1
-        elif (len(self.order) > 1 and self._since_hop > self.dwell and 0.05 < self.x < 0.9
-              and random.random() < dt / self.dwell):
-            # 待久了换个屏：只在画面里的时候换，换过去也从边缘走进来
-            self._hop(random.choice((1, -1)),
-                      enter="left" if self.direction > 0 else "right")
+        return dt
 
-        # 兜底：只要不是走着，就不该停在画面外（否则会「消失」）
+    def _advance(self, dt: float, half_width: float, now: float) -> None:
         if self._action != "walk":
-            self.x = min(0.94, max(0.02, self.x))
+            return
+        right = self.direction > 0
+        if self._travel == "arrival":
+            # 直到目标屏出帧，才知道桌宠在这块屏的实际宽度。
+            self.x = -half_width if right else 1 + half_width
+            self._travel = "entering"
+        self.x += self.speed * dt * self.direction
+        if self._travel == "entering":
+            if (right and self.x < half_width) or (not right and self.x > 1 - half_width):
+                return
+            self._travel = ""
+            if self._activity:
+                self._action = self._activity
+                self._action_until = self._next_ambient = self._activity_until
+            else:
+                self._action_until = self._next_ambient = now + 1.0
+            return
+
+        if not self._travel:
+            if (right and self.x < 1 - half_width) or (not right and self.x > half_width):
+                return
+            if len(self.order) == 1 or self._since_hop < self.min_stay:
+                self.x = 1 - half_width if right else half_width
+                self.direction *= -1
+                return
+            self._travel = "leaving"
+        if (right and self.x >= 1 + half_width) or (not right and self.x <= -half_width):
+            self._since_hop = 0.0
+            self._travel = "arrival"
+            self.index = (self.index + self.direction) % len(self.order)
 
     def _start_ambient(self, now: float) -> None:
         total = sum(w for _, w, _, _ in AMBIENT)
@@ -232,19 +249,6 @@ class RoamingPet:
         with contextlib.suppress(Exception):
             self.pet.set_state("idle" if "idle" in states else next(iter(states)))
 
-    def _hop(self, step: int = 1, enter: str = "left") -> None:
-        if len(self.order) > 1:
-            self.index = (self.index + step) % len(self.order)
-        # 换到新屏后从指定一侧的边缘外开始走，视觉上是「走出去又走进来」
-        self.x = -0.06 if enter == "left" else 1.06
-        self.direction = 1 if enter == "left" else -1
-        self._since_hop = 0.0
-        # 换屏后先走几步，别一出现就站着
-        self._action = "walk"
-        self._action_until = self._last + 3.0
-        self._next_ambient = self._action_until
-        self._state_for("walk")
-
     # ── 给 Player 用 ────────────────────────────────────────────────────
     @property
     def current(self) -> str | None:
@@ -264,11 +268,11 @@ class RoamingPet:
         if not self.order or device_id != self.current or not self.enabled:
             return None
         now = now if now is not None else time.time()
-        self._tick(now)
-        if device_id != self.current:
-            return None
+        dt = self._tick(now)
 
-        if self._activity:
+        if self._travel or self._action == "walk":
+            self._state_for("walk")
+        elif self._activity:
             self._state_for(self._activity)
         elif now >= self._action_until:
             self._state_for("idle")
@@ -280,8 +284,10 @@ class RoamingPet:
         if target_w > int(canvas_w * 0.55):
             target_w = int(canvas_w * 0.55)
             target_h = max(8, int(sprite.height * target_w / max(1, sprite.width)))
-        if (sprite.width, sprite.height) != (target_w, target_h):
-            sprite = sprite.resize((target_w, target_h), Image.Resampling.LANCZOS)
+        sprite = self._fit_visible(sprite, target_w, target_h)
+        self._advance(dt, sprite.width / (2 * canvas_w), now)
+        if device_id != self.current:
+            return None
 
         # 素材本身朝某一边（pet.json 的 facing，默认 right）：走的方向和它不一致才镜像，
         # 否则就会出现「倒着走」——之前就是这样，side.png 朝左我们还在左边镜像。
@@ -291,7 +297,19 @@ class RoamingPet:
             sprite = ImageOps.mirror(sprite)
 
         # 不夹在画面内：走到边缘时要允许整只走出画面，换屏才像"走出去再走进来"
-        x = int(self.x * canvas_w)
+        x = round(self.x * canvas_w - sprite.width / 2)
         y = max(0, canvas_h - sprite.height - self.margin)
         bubble = self._bubble if now < self._bubble_until else ""
         return PetDraw(sprite=sprite, x=x, y=y, bubble=bubble)
+
+    def _fit_visible(self, frame: Image.Image, width: int, height: int) -> Image.Image:
+        # 两侧留白可能不对称。只去掉透明列，转身时角色中心和脚底都保持原位。
+        cached = self._last_fit
+        if cached and cached[0] is frame and cached[1] == (width, height):
+            return cached[2]
+        sprite = frame.resize((width, height), Image.Resampling.LANCZOS)
+        box = sprite.getchannel("A").getbbox()
+        if box and (box[0] or box[2] != width):
+            sprite = sprite.crop((box[0], 0, box[2], height))
+        self._last_fit = (frame, (width, height), sprite)
+        return sprite
