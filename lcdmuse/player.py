@@ -137,7 +137,6 @@ class Player:
         self._wake.set()
         if self._thread:
             self._thread.join(timeout=5)
-        self._close()
 
     def pause(self) -> None:
         self.set_paused(True)
@@ -167,6 +166,15 @@ class Player:
 
     # ── 主循环 ──────────────────────────────────────────────────────────
     def _run(self) -> None:
+        try:
+            self._play()
+        except Exception as exc:                       # 线程退出时把原因留给控制台
+            self.status.last_error = str(exc) or type(exc).__name__
+            log.exception("播放线程异常退出：%s", self.plugin_id)
+        finally:
+            self._close()
+
+    def _play(self) -> None:
         backoff = 3.0
         last_beat = 0.0
         samples: deque[float] = deque()
@@ -182,6 +190,8 @@ class Player:
                 self.status.running = False
                 self._stop.wait(backoff)
                 continue
+            if self._stop.is_set():
+                break
 
             self.status.running = True
             if self.status.paused:
@@ -194,13 +204,11 @@ class Player:
                 self._push_once()
                 self.status.last_error = ""
                 backoff = 3.0
-            except LcdError as exc:
-                self.status.last_error = exc.message
-                self.status.fps = 0.0
+            except (LcdError, OSError) as exc:
+                self.status.last_error = str(exc) or type(exc).__name__
                 samples.clear()
-                log.warning("推帧失败: %s", exc.message)
+                log.warning("推帧失败: %s", self.status.last_error)
                 self._close()
-                self.status.running = False
                 self._stop.wait(backoff)
                 backoff = min(backoff * 2, 30.0)
                 continue
@@ -344,21 +352,30 @@ class Player:
             return False
         try:
             driver = self.registry.open(self.plugin_id, self.cfg.driver_config(self.plugin_id))
-            with self.io_lock:                 # 打开/关闭也排队，避免和推帧撞上
-                self._info = driver.open()
-            self._driver = driver
+            with self.io_lock:
+                try:
+                    self._info = driver.open()
+                except Exception:
+                    # 有些驱动先取得串口或 HID 句柄，再进行握手。
+                    with contextlib.suppress(Exception):
+                        driver.close()
+                    raise
+                self._driver = driver
             self.status.device = self._info.name
             self.status.size = (self._info.width, self._info.height)
             self.status.plugin = self.plugin_id
+            self.status.last_error = ""
             log.info("已打开 %s (%s) %dx%d", self._info.name, self.plugin_id,
                      self._info.width, self._info.height)
             return True
-        except LcdError as exc:
-            self.status.last_error = exc.message
-            log.warning("打开 %s 失败: %s", self.plugin_id, exc.message)
+        except (LcdError, OSError) as exc:
+            self.status.last_error = str(exc) or type(exc).__name__
+            log.warning("打开 %s 失败: %s", self.plugin_id, self.status.last_error)
             return False
 
     def _close(self) -> None:
+        self.status.running = False
+        self.status.fps = 0.0
         with self._lock, self.io_lock:
             if self._driver is not None:
                 with contextlib.suppress(Exception):

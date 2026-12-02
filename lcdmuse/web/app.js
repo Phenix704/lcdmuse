@@ -94,6 +94,7 @@ function render() {
   $("ver").textContent = "v" + state.version;
   $("status").textContent = d?.error || (d?.paused ? "已暂停" : d?.running ? "正在推帧" : "未连接");
   $("status").dataset.paused = String(!d?.running || d.paused || !!d.error);
+  $("previewtitle").textContent = d?.frames > 0 && (!d.running || d.paused) ? "最后推送的画面" : "屏幕预览";
   $("screen").title = "控制台预览最多每秒取样 15 次；下方数值统计驱动实际完成的写入";
   $("pause").textContent = d?.paused ? "继续推帧" : "暂停推帧";
   $("pet").setAttribute("aria-checked", String(!!d?.pet));

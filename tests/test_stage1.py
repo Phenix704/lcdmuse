@@ -306,6 +306,7 @@ def test_player_pushes_frames(tmp_path):
     assert p.status.frames >= 2, p.status
     assert p.status.last_error == ""
     assert p.status.size == (960, 480)
+    assert not p.status.running and p.status.fps == 0
 
 
 def test_player_pause_stops_frames(tmp_path):
@@ -326,6 +327,53 @@ def test_player_pet_toggle(tmp_path):
     assert p.pet_name == "whale-girl"
     assert p.toggle_pet() is None
     assert p.toggle_pet() == "whale-girl"
+
+
+@pytest.mark.parametrize("failure", ["handshake", "write"])
+def test_player_reconnects_after_io_error_while_paused(tmp_path, monkeypatch, failure):
+    from threading import Event
+    from lcdmuse.lcd_comm import DeviceOffline
+
+    player = Player(_cfg(tmp_path), "simulated", interval=20, pet=None)
+    open_driver = player.registry.open
+    first = open_driver("simulated", player.cfg.driver_config("simulated"))
+    recovered = open_driver("simulated", player.cfg.driver_config("simulated"))
+    closed, retry, waiting, resumed = Event(), Event(), Event(), Event()
+    drivers = iter((first, recovered))
+    monkeypatch.setattr(player.registry, "open", lambda *args: next(drivers))
+
+    def fail(*args):
+        if failure == "handshake":
+            raise DeviceOffline("握手中断")
+        raise OSError("设备写入中断")
+
+    monkeypatch.setattr(first, "open" if failure == "handshake" else "push_frame", fail)
+    monkeypatch.setattr(first, "close", closed.set)
+    monkeypatch.setattr(recovered, "push_frame", lambda frame: resumed.set())
+    monkeypatch.setattr(player._stop, "wait", retry.wait)
+    original_wait = player._wake.wait
+
+    def wait_for_resume(timeout=None):
+        if timeout is None:
+            waiting.set()
+        return original_wait(timeout)
+
+    monkeypatch.setattr(player._wake, "wait", wait_for_resume)
+    player.start()
+    try:
+        assert closed.wait(2)
+        player.pause()
+        retry.set()
+        assert waiting.wait(2)
+        assert player.status.running and player.status.paused
+        assert player.status.last_error == "" and player.status.fps == 0
+        assert player.status.frames == 0 and not resumed.is_set()
+        player.resume()
+        assert resumed.wait(2)
+    finally:
+        retry.set()
+        player.stop()
+    assert not player.status.running and player._driver is None
 
 
 def test_resume_wakes_a_low_rate_player(tmp_path, monkeypatch):
