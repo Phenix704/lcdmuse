@@ -2,7 +2,9 @@
 const $ = id => document.getElementById(id);
 let state = {devices: []}, themes = [], selected = null;
 let statusRequest = 0, previewFrame = -1, previewURL = "", previewVersion = 0;
-let stopped = false, samples = [], sampleTime = -Infinity, toastTimer;
+let stopped = false, toastTimer;
+let rateHistory = new Map();
+const chartWindow = 60000;
 
 function device() { return state.devices[selected]; }
 function message(text) {
@@ -32,8 +34,6 @@ function resetPreview() {
   $("zoom").querySelector("img").removeAttribute("src");
   if (previewURL) URL.revokeObjectURL(previewURL);
   previewURL = "";
-  samples = [];
-  sampleTime = -Infinity;
 }
 async function refreshPreview() {
   if (stopped) return;
@@ -61,22 +61,35 @@ async function refreshPreview() {
   } catch { delay = 1000; }
   finally { if (!stopped) setTimeout(refreshPreview, Math.max(15, delay - (performance.now() - start))); }
 }
-function drawChart(fps) {
+function pushRate(d) { return d?.running && !d.paused ? d.fps || 0 : 0; }
+function recordRates(devices) {
   const now = performance.now();
-  if (now - sampleTime < 900) return;
-  sampleTime = now;
-  samples.push({time:now, fps});
-  samples = samples.filter(s => s.time >= now - 60000);
+  const next = new Map();
+  for (const d of devices) {
+    let points = (rateHistory.get(d.plugin) || []).filter(p => p.time >= now - chartWindow);
+    if (points.length && d.frames < points.at(-1).frames) points = [];
+    if (!points.length || now - points.at(-1).time >= 900) {
+      points.push({time:now, fps:pushRate(d), frames:d.frames});
+    }
+    next.set(d.plugin, points);
+  }
+  rateHistory = next;
+}
+function drawChart(d) {
+  const now = performance.now();
+  const samples = (rateHistory.get(d?.plugin) || []).filter(p => p.time >= now - chartWindow);
   const peak = Math.max(0, ...samples.map(s => s.fps)), scale = Math.max(1, peak);
-  $("peak").textContent = "峰值 " + peak.toFixed(1);
+  const first = samples[0], last = samples.at(-1);
+  const average = samples.length > 1 ? ((last.frames - first.frames) * 1000 / (last.time - first.time)).toFixed(1) : "—";
+  $("peak").textContent = samples.length ? "平均 " + average + " · 峰值 " + peak.toFixed(1) : "";
   const c = $("chart"), g = c.getContext("2d");
   g.clearRect(0, 0, c.width, c.height);
   g.strokeStyle = "#d7d8ce";
   g.beginPath(); g.moveTo(0, c.height-2); g.lineTo(c.width, c.height-2); g.stroke();
   g.strokeStyle = "#627853"; g.lineWidth = 2; g.beginPath();
   samples.forEach((s,i) => {
-    const x = c.width * (1 - (now - s.time)/60000), y = c.height-3 - s.fps/scale*(c.height-8);
-    if (i === 0) g.moveTo(x,y); else g.lineTo(x,y);
+    const x = c.width * (1 - (now - s.time)/chartWindow), y = c.height-3 - s.fps/scale*(c.height-8);
+    if (i === 0 || s.time - samples[i-1].time > 5000) g.moveTo(x,y); else g.lineTo(x,y);
   });
   g.stroke();
 }
@@ -102,9 +115,8 @@ function render() {
   $("scene").textContent = d ? themes.find(t => t.id === d.theme)?.name || d.theme || "测试卡" : "—";
   $("geometry").textContent = d?.size?.[0] ? d.size.join(" × ") : "";
   $("screen").style.aspectRatio = d?.size?.[0] && d.size[1] ? d.size.join(" / ") : "2";
-  const fps = d?.running && !d.paused ? d.fps || 0 : 0;
-  $("fps").textContent = d ? fps.toFixed(1) : "—";
-  drawChart(fps);
+  $("fps").textContent = d ? pushRate(d).toFixed(1) : "—";
+  drawChart(d);
   const rate = String(d?.target_fps ?? "auto");
   if (![...$("rate").options].some(o => o.value === rate)) $("rate").add(new Option(rate + " FPS", rate), $("rate").lastElementChild);
   $("rate").value = rate;
@@ -128,7 +140,9 @@ async function refresh() {
   if (id !== statusRequest || stopped) return;
   const previous = device()?.plugin;
   state = update;
-  if (!device()) selected = state.devices[state.selected] ? state.selected : 0;
+  recordRates(state.devices);
+  const previousIndex = state.devices.findIndex(d => d.plugin === previous);
+  selected = previousIndex >= 0 ? previousIndex : (state.devices[state.selected] ? state.selected : 0);
   if (previous !== device()?.plugin) resetPreview();
   render();
 }
