@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from collections.abc import Mapping
@@ -26,6 +27,7 @@ from lcdmuse.render.demo import render_demo
 from lcdmuse.theme import Theme
 
 
+@lru_cache(maxsize=16)
 def _bubble_font(size: int):
     from PIL import ImageFont
     for name in ("msyh.ttc", "msyhbd.ttc", "simhei.ttf"):

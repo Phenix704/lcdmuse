@@ -249,7 +249,7 @@ mcpServers:
 | `lcd_pet_list` | — | 有哪些桌宠插件 |
 | `lcd_pet_set` | `pet?`, `enabled?` | 开/关/换桌宠 |
 | `lcd_pet_state` | `state` | idle/eat/sleep/click/say |
-| `lcd_pet_say` | `text` | 切到 say（预渲染素材，文字不会画上去） |
+| `lcd_pet_say` | `text`, `kind?` | 在巡游桌宠头顶显示 1～48 字。类型可选 say、working、waiting、done、error。换屏时会等角色走入画面，最新消息优先。 |
 
 自测（不需要 DSH、不碰硬件，假托盘 + stdio 转发）：`tests/test_stage1.py` 里的 `test_mcp_*` 两个用例覆盖
 工具清单、参数校验、错误码、离线渲染，以及 `POST /mcp` 端到端。

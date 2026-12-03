@@ -455,6 +455,41 @@ def test_roaming_pet_turn_keeps_visible_center(monkeypatch):
     assert max(abs(a - b) for a, b in zip(positions, positions[1:], strict=False)) <= 3
 
 
+def test_mcp_notice_follows_pet_and_waits_until_visible(tmp_path, monkeypatch):
+    from lcdmuse import roam
+    from lcdmuse.mcp_server import McpError, Toolbox
+
+    cfg = _cfg(tmp_path)
+    first, second = _DummyPlayer(cfg, "a"), _DummyPlayer(cfg, "b")
+    roamer = roam.RoamingPet(Pet.load(REPO / "pets" / "whale-girl-webm"),
+                             order=["a", "b"], index=1, mood=False)
+    monkeypatch.setattr(roam, "CURRENT", roamer)
+    box = Toolbox([first, second], cfg)
+    start = roam.time.time()
+    first.status.paused = True
+    roamer._travel, roamer._action = "arrival", "walk"
+    roamer._since_hop, roamer._last = 0, start
+    assert box.pet_say("等待确认", kind="waiting")["data"]["queued"]
+    assert box.pet_say("构建通过", kind="done")["data"]["queued"]
+    assert roamer.draw_on("a", 960, 480, 1, now=start + 0.1) is None
+    frame = roamer.draw_on("b", 960, 480, 1, now=start + 0.1)
+    assert frame.bubble == ""
+    for i in range(1, 50):
+        now = start + 0.1 + i / 4
+        frame = roamer.draw_on("b", 960, 480, i, now=now)
+        if frame.bubble:
+            break
+    assert frame.bubble == "构建通过" and frame.x >= 0
+    assert roamer.draw_on("b", 960, 480, 50, now=now + 6.1).bubble == ""
+    assert roamer.snapshot()["activity"] == ""
+    second.status.paused = True
+    with pytest.raises(McpError, match="没有推帧"):
+        box.pet_say("确认一下")
+    roamer.enabled = False
+    with pytest.raises(McpError, match="已关闭"):
+        box.pet_say("确认一下")
+
+
 @pytest.mark.parametrize("x", [-16, -12, -3, 0, 28, 32])
 def test_roaming_pet_composition_clips_at_edges(x):
     from PIL import ImageChops

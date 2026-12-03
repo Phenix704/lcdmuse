@@ -74,6 +74,8 @@ lcdmuse tray
 
 保持托盘程序运行，在支持 MCP 的 AI 客户端里添加一个本地服务。启动命令填 `lcdmuse`，参数填 `mcp` 和 `--stdio`。连接后可以直接说「把副屏主题换成夜港霓虹（neon-harbor）」或「看看副屏现在显示的画面」。如果客户端返回 `device_offline`，先确认托盘程序正在运行。
 
+**让鲸鱼娘替 DSH 报信。** 克隆仓库后，运行 `dsh plugin --profile desktop add "link:<仓库绝对路径>/integrations/dsh"`，重新打开 DSH。遇到审批，她会在当前副屏举起「有个操作等你确认」的气泡。一轮任务结束或出错时也会报信。插件通过本机托盘发送固定短句。需要显示具体结果时，DSH 可以调用 MCP 工具 `lcd_pet_say`，例如 `{"kind":"done","text":"构建通过，安装包已经生成"}`。
+
 ## 自定义与开发
 
 - 想换自己的底图或调整数据位置，见[主题说明](docs/THEMES.md)。

@@ -317,8 +317,25 @@ class Toolbox:
             raise McpError("invalid_argument", str(exc), available=pet.state_names) from exc
         return {"ok": True, "data": {"state": pet.state}}
 
-    def pet_say(self, text: str, device_id: str | None = None, **_kw) -> dict[str, Any]:
-        """气泡文字：先切到 say 状态（素材自带文字则忽略 text），返回实际状态。"""
+    def pet_say(self, text: str, device_id: str | None = None, kind: str = "say", **_kw) -> dict[str, Any]:
+        """将短消息交给正在推帧的巡游桌宠。"""
+        from lcdmuse import roam
+
+        if not isinstance(text, str) or not (text := " ".join(text.split())) or len(text) > 48:
+            raise McpError("invalid_argument", "报信文字请写 1 到 48 个字")
+        if kind not in ("say", "working", "waiting", "done", "error"):
+            raise McpError("invalid_argument", "未知的报信类型")
+        roamer = roam.CURRENT
+        if roamer is not None:
+            if not roamer.enabled:
+                raise McpError("invalid_argument", "桌宠已关闭")
+            if device_id:
+                self._player(device_id)
+            player = self._player(roamer.current)
+            if player.status.paused or not player.status.running:
+                raise McpError("device_offline", "桌宠所在的屏幕没有推帧")
+            roamer.announce(kind, text)
+            return {"ok": True, "data": {"state": roam.ACTIVITY[kind][0], "text": text, "queued": True}}
         player = self._player(device_id)
         pet = player._pet_obj()
         if pet is None:
@@ -395,8 +412,11 @@ TOOLS: list[dict[str, Any]] = [
          "pet": _S, "enabled": {"type": "boolean"}, "device_id": _S}}},
     {"name": "lcd_pet_state", "description": "切桌宠状态（idle/eat/sleep/click/say）",
      "inputSchema": {"type": "object", "required": ["state"], "properties": {"state": _S, "device_id": _S}}},
-    {"name": "lcd_pet_say", "description": "让桌宠说话（当前素材是预渲染帧，只切到 say 状态）",
-     "inputSchema": {"type": "object", "required": ["text"], "properties": {"text": _S, "device_id": _S}}},
+    {"name": "lcd_pet_say", "description": "让巡游桌宠在副屏用气泡报信，可用于请求确认或通知实际构建结果",
+     "inputSchema": {"type": "object", "required": ["text"], "properties": {
+         "text": {"type": "string", "minLength": 1, "maxLength": 48},
+         "kind": {"type": "string", "enum": ["say", "working", "waiting", "done", "error"]},
+         "device_id": _S}}},
 ]
 
 _METHODS: dict[str, str] = {

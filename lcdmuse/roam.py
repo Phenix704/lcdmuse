@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import random
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -40,6 +41,7 @@ AMBIENT: tuple[tuple[str, int, tuple[float, float], str], ...] = (
 
 # DSH 干活的几种状态 → 动作 + 气泡文案
 ACTIVITY: dict[str, tuple[str, str]] = {
+    "say": ("say", ""),
     "idle": ("idle", ""),
     # 六档跟 dsh-pet 的工作状态联动（思考/工作/等待/成功/出错），文案按事件走
     "thinking": ("think", "嗯……让我想想"),
@@ -97,6 +99,8 @@ class RoamingPet:
     _idle_since: float = field(default=0.0, repr=False)
     _travel: str = field(default="", repr=False)       # leaving → arrival → entering
     _last_fit: tuple | None = field(default=None, init=False, repr=False)
+    _notice: tuple[str, str, float] | None = field(default=None, init=False, repr=False)
+    _notice_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     enabled: bool = True                   # 全局开关：关掉就是纯主题（仍然只有一只）
     mood: Any = None                       # PetMood：养成数据（可空，不影响基本活动）
 
@@ -110,6 +114,10 @@ class RoamingPet:
         return self.mood or None
 
     # ── 外部：告诉它 DSH 正在干什么 ──────────────────────────────────────
+    def announce(self, kind: str, text: str) -> None:
+        with self._notice_lock:
+            self._notice = (kind, text, time.monotonic() + 30)
+
     def set_activity(self, kind: str, text: str | None = None,
                      seconds: float = 12.0, now: float | None = None) -> None:
         now = now if now is not None else time.time()
@@ -236,7 +244,7 @@ class RoamingPet:
             "sit": ("sit", "yawn", "idle"),
             "think": ("think", "idle"),
             "work": ("work", "tidy", "idle"),
-            "say": ("wave", "sing", "idle"),
+            "say": ("say", "wave", "sing", "idle"),
             "click": ("success", "wave", "idle"),
             "wait": ("wait", "look", "idle"),
             "nap": ("sleep", "idle"),
@@ -268,6 +276,11 @@ class RoamingPet:
         if not self.order or device_id != self.current or not self.enabled:
             return None
         now = now if now is not None else time.time()
+        if not self._travel:
+            with self._notice_lock:
+                notice, self._notice = self._notice, None
+            if notice and time.monotonic() < notice[2]:
+                self.set_activity(notice[0], notice[1], seconds=6, now=now)
         dt = self._tick(now)
 
         if self._travel or self._action == "walk":

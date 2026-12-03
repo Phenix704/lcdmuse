@@ -1,0 +1,12 @@
+{
+  "name": "dsh-lcdmuse",
+  "version": "0.1.0",
+  "description": "让机箱副屏桌宠转达 DSH 的审批与任务状态",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}
