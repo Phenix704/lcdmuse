@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -153,16 +154,36 @@ class _quiet:
 
 _SMI_ARGS = ["nvidia-smi", "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total",
              "--format=csv,noheader,nounits"]
+_gpu_launch_lock = threading.Lock()
+_gpu_sampling_suspended = False
+
+
+def set_gpu_sampling_suspended(suspended: bool) -> None:
+    """将会话结束通知与 GPU 采样子进程的启动串行化。"""
+    global _gpu_sampling_suspended
+    with _gpu_launch_lock:
+        _gpu_sampling_suspended = suspended
 
 
 def _nvidia_smi() -> dict[str, Any]:
     """有 NVIDIA 卡就顺手取一下；没有就返回空字典，不报错。"""
-    if not shutil.which("nvidia-smi"):
+    if _gpu_sampling_suspended or not shutil.which("nvidia-smi"):
         return {}
     try:
-        out = subprocess.run(_SMI_ARGS, capture_output=True, text=True, timeout=2,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        line = (out.stdout or "").strip().splitlines()[0]
+        # 只锁启动，Windows 的通知处理无需等待采样完成。
+        with _gpu_launch_lock:
+            if _gpu_sampling_suspended:
+                return {}
+            process = subprocess.Popen(_SMI_ARGS, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                       text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        with process:
+            try:
+                stdout, _ = process.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+        line = (stdout or "").strip().splitlines()[0]
         util, temp, used, total = (part.strip() for part in line.split(","))
         data: dict[str, Any] = {"gpu.percent": float(util), "gpu.temp_c": float(temp)}
         if float(total):

@@ -17,6 +17,7 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from lcdmuse.config import APP_NAME, Config, log
+from lcdmuse.metrics import set_gpu_sampling_suspended
 from lcdmuse.player import Player
 from lcdmuse.registry import Registry
 from lcdmuse.webui import start_server
@@ -24,6 +25,27 @@ import contextlib
 
 _ACCENT = (90, 210, 255)
 _DARK = (12, 19, 32)
+_WM_QUERYENDSESSION = 17
+_WM_ENDSESSION = 22
+
+
+def _watch_windows_session_end(icon: Any) -> None:
+    # pystray 的 Win32 托盘顶层窗口已经接收系统消息，复用它的消息循环。
+    handlers = getattr(icon, "_message_handlers", None)
+    if handlers is None:
+        log.warning("当前托盘后端不支持 Windows 会话结束通知")
+        return
+
+    def on_query_end_session(wparam: int, lparam: int) -> int:
+        set_gpu_sampling_suspended(True)
+        return 1
+
+    def on_end_session(wparam: int, lparam: int) -> int:
+        set_gpu_sampling_suspended(bool(wparam))
+        return 0
+
+    handlers[_WM_QUERYENDSESSION] = on_query_end_session
+    handlers[_WM_ENDSESSION] = on_end_session
 
 
 def _custom_icon(size: int) -> Image.Image | None:
@@ -181,6 +203,8 @@ def run_tray(cfg: Config, plugin_id: str = "", interval: float | None = None,
         p.start()
 
     icon = pystray.Icon(f"{APP_NAME}", make_icon(), f"{APP_NAME} · 副屏")
+    if sys.platform == "win32":
+        _watch_windows_session_end(icon)
 
     def _quit_all() -> None:
         for p in players:
