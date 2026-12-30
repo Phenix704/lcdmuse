@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -167,9 +168,16 @@ class _NvmlMemory(ctypes.Structure):
     _fields_ = [("total", ctypes.c_ulonglong), ("free", ctypes.c_ulonglong), ("used", ctypes.c_ulonglong)]
 
 
+class _NvmlMemoryV2(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint), ("total", ctypes.c_ulonglong),
+                ("reserved", ctypes.c_ulonglong), ("free", ctypes.c_ulonglong), ("used", ctypes.c_ulonglong)]
+
+
+# NVML_ERROR_NOT_SUPPORTED / FUNCTION_NOT_FOUND / ARGUMENT_VERSION_MISMATCH
+_NVML_V2_UNSUPPORTED = (3, 13, 25)
 _gpu_sampling_suspended = False
-_nvml: Any = None            # NVML 库句柄；False 表示这台机器用不了 NVML
-_nvml_handle: Any = None     # 第 0 块显卡
+_nvml_lock = threading.Lock()
+_nvml: Any = None            # 只缓存初始化成功的库，显卡句柄随采样重新获取
 _nvml_retry_at = 0.0         # 初始化失败后，到这个时间再试
 _NVML_RETRY_SECONDS = 60.0
 
@@ -181,53 +189,78 @@ def set_gpu_sampling_suspended(suspended: bool) -> None:
 
 
 def _nvml_open() -> bool:
-    """加载 NVML 并拿到第 0 块卡；失败就标记不可用，过一分钟再试。"""
-    global _nvml, _nvml_handle, _nvml_retry_at
-    try:
-        lib = ctypes.WinDLL("nvml.dll") if os.name == "nt" else ctypes.CDLL("libnvidia-ml.so.1")
-        if lib.nvmlInit_v2() != 0:
-            raise OSError("nvmlInit_v2 失败")
-        count = ctypes.c_uint(0)
-        if lib.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0 or count.value < 1:
-            raise OSError("NVML 没找到显卡")
-        handle = ctypes.c_void_p()
-        if lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(handle)) != 0:
-            raise OSError("拿不到第 0 块显卡的句柄")
-        _nvml, _nvml_handle = lib, handle
-        return True
-    except Exception as exc:
-        _nvml, _nvml_handle = False, None
-        _nvml_retry_at = time.monotonic() + _NVML_RETRY_SECONDS
-        log.debug("NVML 不可用: %s", exc)
-        return False
+    """只初始化一次 NVML。驱动暂不可用时等一分钟再试。"""
+    global _nvml, _nvml_retry_at
+    with _nvml_lock:
+        if _nvml:
+            return True
+        if time.monotonic() < _nvml_retry_at:
+            return False
+        try:
+            lib = ctypes.WinDLL("nvml.dll") if os.name == "nt" else ctypes.CDLL("libnvidia-ml.so.1")
+            if lib.nvmlInit_v2() != 0:
+                raise OSError("nvmlInit_v2 失败")
+            _nvml = lib
+            return True
+        except Exception as exc:
+            _nvml_retry_at = time.monotonic() + _NVML_RETRY_SECONDS
+            log.debug("NVML 不可用: %s", exc)
+            return False
+
+
+def _nvml_memory_percent(lib: Any, handle: ctypes.c_void_p) -> float | None:
+    # v2 把驱动预留的显存单独列出，used 与 nvidia-smi 的口径一致。
+    read_v2 = getattr(lib, "nvmlDeviceGetMemoryInfo_v2", None)
+    if read_v2 is not None:
+        mem = _NvmlMemoryV2()
+        mem.version = ctypes.sizeof(mem) | (2 << 24)
+        result = read_v2(handle, ctypes.byref(mem))
+        if result == 0:
+            return round(mem.used / mem.total * 100, 1) if mem.total else None
+        if result not in _NVML_V2_UNSUPPORTED:
+            return None
+    legacy = _NvmlMemory()
+    if lib.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(legacy)) == 0 and legacy.total:
+        return round(legacy.used / legacy.total * 100, 1)
+    return None
+
+
+def _nvml_sample(lib: Any, handle: ctypes.c_void_p) -> dict[str, Any]:
+    data: dict[str, Any] = {}
+    with _quiet():
+        util = _NvmlUtilization()
+        if lib.nvmlDeviceGetUtilizationRates(handle, ctypes.byref(util)) == 0:
+            data["gpu.percent"] = float(util.gpu)
+    with _quiet():
+        temp = ctypes.c_uint()
+        if lib.nvmlDeviceGetTemperature(handle, _NVML_TEMPERATURE_GPU, ctypes.byref(temp)) == 0:
+            data["gpu.temp_c"] = float(temp.value)
+    with _quiet():
+        percent = _nvml_memory_percent(lib, handle)
+        if percent is not None:
+            data["gpu.mem_percent"] = percent
+    return data
 
 
 def _nvidia_gpu() -> dict[str, Any]:
-    """有 NVIDIA 卡就顺手取一下；没有就返回空字典，不报错。"""
-    if _gpu_sampling_suspended:
+    """按顺序选择首张可读显卡，同一帧的指标都来自同一张卡。"""
+    if _gpu_sampling_suspended or not _nvml_open():
         return {}
-    if _nvml is False and time.monotonic() < _nvml_retry_at:
-        return {}
-    if _nvml is None or _nvml is False:
-        _nvml_open()
-        if not _nvml:
+    count = ctypes.c_uint()
+    with _quiet():
+        if _nvml.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0:
             return {}
-    try:
-        lib, handle = _nvml, _nvml_handle
-        util = _NvmlUtilization()
-        temp = ctypes.c_uint(0)
-        mem = _NvmlMemory()
-        data: dict[str, Any] = {}
-        if lib.nvmlDeviceGetUtilizationRates(handle, ctypes.byref(util)) == 0:
-            data["gpu.percent"] = float(util.gpu)
-        if lib.nvmlDeviceGetTemperature(handle, _NVML_TEMPERATURE_GPU, ctypes.byref(temp)) == 0:
-            data["gpu.temp_c"] = float(temp.value)
-        if lib.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(mem)) == 0 and mem.total:
-            data["gpu.mem_percent"] = round(mem.used / mem.total * 100, 1)
-        return data
-    except Exception as exc:
-        log.debug("GPU 指标读取失败: %s", exc)
-        return {}
+        for index in range(count.value):
+            if _gpu_sampling_suspended:
+                break
+            with _quiet():
+                handle = ctypes.c_void_p()
+                if _nvml.nvmlDeviceGetHandleByIndex_v2(index, ctypes.byref(handle)) != 0:
+                    continue
+                data = _nvml_sample(_nvml, handle)
+                if data:
+                    return data
+    return {}
 
 
 _HUB: MetricsHub | None = None
