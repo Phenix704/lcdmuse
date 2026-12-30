@@ -478,7 +478,6 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 error = f"{type(exc).__name__}: {exc}"
             return self._json({"ok": not error, "path": str(path), "error": error})
-            return self._json({"ok": True, "path": str(path)})
 
         if url.path == "/api/theme":
             theme_id = str(data.get("id") or "")

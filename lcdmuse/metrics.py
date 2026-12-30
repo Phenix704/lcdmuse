@@ -9,10 +9,8 @@
 """
 from __future__ import annotations
 
+import ctypes
 import os
-import shutil
-import subprocess
-import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -41,7 +39,7 @@ CATALOG: dict[str, tuple[str, str]] = {
     "net.rx_kbps": ("下行速率", "KB/s"),
     "net.tx_kbps": ("上行速率", "KB/s"),
     "net.total_gb": ("累计流量", "GB"),
-    "gpu.percent": ("NVIDIA GPU 占用（有 nvidia-smi 才有）", "%"),
+    "gpu.percent": ("NVIDIA GPU 占用（有 N 卡、驱动带 NVML 才有）", "%"),
     "gpu.temp_c": ("GPU 温度", "°C"),
     "gpu.mem_percent": ("显存占用", "%"),
 }
@@ -130,7 +128,7 @@ class MetricsHub:
                     data["cpu.temp_c"] = round(float(entries[0].current), 1)
                     break
 
-        gpu = _nvidia_smi()
+        gpu = _nvidia_gpu()
         data.update(gpu)
 
     # ── 展示用 ──────────────────────────────────────────────────────────
@@ -152,45 +150,83 @@ class _quiet:
         return False
 
 
-_SMI_ARGS = ["nvidia-smi", "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total",
-             "--format=csv,noheader,nounits"]
-_gpu_launch_lock = threading.Lock()
+# ── NVIDIA GPU：进程内调用 NVML，不拉 nvidia-smi 子进程 ──────────────────
+# 以前每帧都 fork 一次 nvidia-smi --query-gpu。关机时系统已经在拆会话，新进程加载
+# DLL 失败（STATUS_DLL_INIT_FAILED）会弹「应用程序错误」框，每弹一个还会把关机拖慢
+# 500ms（窗口枚举是串行的，等系统发到托盘窗口的 WM_QUERYENDSESSION 已经晚了）。
+# NVML 是显卡驱动自带的动态库（nvml.dll / libnvidia-ml.so.1），同进程调用，不创建
+# 任何子进程。
+_NVML_TEMPERATURE_GPU = 0
+
+
+class _NvmlUtilization(ctypes.Structure):
+    _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
+
+
+class _NvmlMemory(ctypes.Structure):
+    _fields_ = [("total", ctypes.c_ulonglong), ("free", ctypes.c_ulonglong), ("used", ctypes.c_ulonglong)]
+
+
 _gpu_sampling_suspended = False
+_nvml: Any = None            # NVML 库句柄；False 表示这台机器用不了 NVML
+_nvml_handle: Any = None     # 第 0 块显卡
+_nvml_retry_at = 0.0         # 初始化失败后，到这个时间再试
+_NVML_RETRY_SECONDS = 60.0
 
 
 def set_gpu_sampling_suspended(suspended: bool) -> None:
-    """将会话结束通知与 GPU 采样子进程的启动串行化。"""
+    """会话结束通知：关机/注销期间不再去碰 GPU 驱动。"""
     global _gpu_sampling_suspended
-    with _gpu_launch_lock:
-        _gpu_sampling_suspended = suspended
+    _gpu_sampling_suspended = suspended
 
 
-def _nvidia_smi() -> dict[str, Any]:
-    """有 NVIDIA 卡就顺手取一下；没有就返回空字典，不报错。"""
-    if _gpu_sampling_suspended or not shutil.which("nvidia-smi"):
-        return {}
+def _nvml_open() -> bool:
+    """加载 NVML 并拿到第 0 块卡；失败就标记不可用，过一分钟再试。"""
+    global _nvml, _nvml_handle, _nvml_retry_at
     try:
-        # 只锁启动，Windows 的通知处理无需等待采样完成。
-        with _gpu_launch_lock:
-            if _gpu_sampling_suspended:
-                return {}
-            process = subprocess.Popen(_SMI_ARGS, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                       text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        with process:
-            try:
-                stdout, _ = process.communicate(timeout=2)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
-                raise
-        line = (stdout or "").strip().splitlines()[0]
-        util, temp, used, total = (part.strip() for part in line.split(","))
-        data: dict[str, Any] = {"gpu.percent": float(util), "gpu.temp_c": float(temp)}
-        if float(total):
-            data["gpu.mem_percent"] = round(float(used) / float(total) * 100, 1)
+        lib = ctypes.WinDLL("nvml.dll") if os.name == "nt" else ctypes.CDLL("libnvidia-ml.so.1")
+        if lib.nvmlInit_v2() != 0:
+            raise OSError("nvmlInit_v2 失败")
+        count = ctypes.c_uint(0)
+        if lib.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0 or count.value < 1:
+            raise OSError("NVML 没找到显卡")
+        handle = ctypes.c_void_p()
+        if lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(handle)) != 0:
+            raise OSError("拿不到第 0 块显卡的句柄")
+        _nvml, _nvml_handle = lib, handle
+        return True
+    except Exception as exc:
+        _nvml, _nvml_handle = False, None
+        _nvml_retry_at = time.monotonic() + _NVML_RETRY_SECONDS
+        log.debug("NVML 不可用: %s", exc)
+        return False
+
+
+def _nvidia_gpu() -> dict[str, Any]:
+    """有 NVIDIA 卡就顺手取一下；没有就返回空字典，不报错。"""
+    if _gpu_sampling_suspended:
+        return {}
+    if _nvml is False and time.monotonic() < _nvml_retry_at:
+        return {}
+    if _nvml is None or _nvml is False:
+        _nvml_open()
+        if not _nvml:
+            return {}
+    try:
+        lib, handle = _nvml, _nvml_handle
+        util = _NvmlUtilization()
+        temp = ctypes.c_uint(0)
+        mem = _NvmlMemory()
+        data: dict[str, Any] = {}
+        if lib.nvmlDeviceGetUtilizationRates(handle, ctypes.byref(util)) == 0:
+            data["gpu.percent"] = float(util.gpu)
+        if lib.nvmlDeviceGetTemperature(handle, _NVML_TEMPERATURE_GPU, ctypes.byref(temp)) == 0:
+            data["gpu.temp_c"] = float(temp.value)
+        if lib.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(mem)) == 0 and mem.total:
+            data["gpu.mem_percent"] = round(mem.used / mem.total * 100, 1)
         return data
     except Exception as exc:
-        log.debug("nvidia-smi 不可用: %s", exc)
+        log.debug("GPU 指标读取失败: %s", exc)
         return {}
 
 
