@@ -294,7 +294,7 @@ class Toolbox:
                 from lcdmuse.pet import find_pet, pet_dirs
                 picked = find_pet(pet, pet_dirs(self.cfg))
                 if picked is not None:
-                    roamer.pet = picked
+                    roamer.replace_pet(picked)
             self.cfg.pet_enabled = roamer.enabled
             self._save()
             return {"ok": True, "data": {"pet": roamer.pet.name if roamer.enabled else None,

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -69,10 +70,11 @@ class Pet:
     stride_px: float = 0.0       # 原始画布中完整走路循环前进的像素数，0 沿用旧版速度
     mirror_columns: int = 1     # 等宽分栏，转身时只在各自栏内镜像
     front_facing_idle: bool = False  # 非移动动作使用正面素材，不跟随行走方向翻转
+    roam_pair: tuple[Pet, Pet] | None = field(default=None, repr=False)
 
     # ── 加载 ────────────────────────────────────────────────────────────
     @classmethod
-    def load(cls, root: Path | str) -> Pet:
+    def load(cls, root: Path | str, *, _member: bool = False) -> Pet:
         root = Path(root)
         manifest = root / "pet.json"
         if not manifest.exists():
@@ -133,7 +135,23 @@ class Pet:
                                     loop=bool(spec.get("loop", name not in ONE_SHOT)))
         if not states:
             raise InvalidArgument(f"桌宠 {root.name} 没有任何状态")
-        return cls(name=data.get("name") or root.name,
+        pair = None
+        if not _member and "roam_pair" in data:
+            names = data["roam_pair"]
+            if (not isinstance(names, list) or len(names) != 2
+                    or not all(isinstance(n, str) and re.fullmatch(r"[\w-]+", n) for n in names)
+                    or len({root.name.casefold(), *(n.casefold() for n in names)}) != 3):
+                raise InvalidArgument("roam_pair 需要两个不同的同级单人桌宠 ID")
+            members = [(root.parent / n).resolve() for n in names]
+            if any(p.parent != root.parent.resolve() for p in members):
+                raise InvalidArgument("巡游成员必须在同一个桌宠目录内")
+            left, right = (cls.load(p, _member=True) for p in members)
+            for member in (left, right):
+                if "idle" not in member.states or any(not s.frames for s in member.states.values()):
+                    raise InvalidArgument(f"巡游成员 {member.name} 缺少动作帧")
+                member.frame_at(step=0)
+            pair = (left, right)
+        return cls(name=data.get("name") or root.name, roam_pair=pair,
                    display_name=data.get("display_name") or data.get("name") or root.name,
                    root=root, states=states,
                    anchor=str(data.get("anchor") or "bottom-left"),

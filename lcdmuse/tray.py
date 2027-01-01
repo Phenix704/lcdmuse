@@ -159,7 +159,7 @@ def _open_path(path: Path) -> None:
 
 
 def _make_roamer(cfg: Config, players: list) -> Any:
-    """建一只全局唯一的巡游桌宠：多块屏共用，同一时刻只出现在一块屏上。"""
+    """多块屏共用一个巡游控制器，每个角色同一时刻只出现在一块屏上。"""
     ids = [p.plugin_id for p in players if p.plugin_id]
     if not ids or not players:
         return None
@@ -199,7 +199,7 @@ def run_tray(cfg: Config, plugin_id: str = "", interval: float | None = None,
         roamer.enabled = bool(cfg.pet_enabled)      # 托盘、面板、MCP 共用这一个开关
     for p in players:
         p.roamer = roamer
-        p.single_pet = True                 # 现在「只有一只」是硬规则，不是可选项
+        p.single_pet = True                 # 只绘制巡游控制器返回的角色
     for p in players:
         p.start()
 

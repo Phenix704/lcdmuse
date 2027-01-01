@@ -128,7 +128,7 @@ class Composition:
     def render(self, size: tuple[int, int], now: float | None = None,
                metrics: Mapping[str, Any] | None = None,
                step: int | None = None,
-               pet_draw: PetDraw | None = None,
+               pet_draw: PetDraw | tuple[PetDraw, PetDraw] | None = None,
                hide_pet: bool = False) -> Image.Image:
         import time
         now = now if now is not None else time.time()
@@ -146,13 +146,14 @@ class Composition:
         if self.pet is not None and not hide_pet:
             try:
                 if pet_draw is not None:                 # 由 RoamingPet 指定位置（多屏巡游）
-                    px, py = pet_draw.x, pet_draw.y
-                    sprite = pet_draw.sprite
                     if canvas.mode != "RGB":
                         canvas = canvas.convert("RGB")
-                    canvas.paste(sprite, (px, py), sprite)
-                    if pet_draw.bubble and 0 <= px + sprite.width // 2 < canvas.width:
-                        _draw_bubble(canvas, px, py, sprite.width, pet_draw.bubble)
+                    poses = pet_draw if isinstance(pet_draw, tuple) else (pet_draw,)
+                    for pose in poses:
+                        canvas.paste(pose.sprite, (pose.x, pose.y), pose.sprite)
+                    for pose in poses:
+                        if pose.bubble and 0 <= pose.x + pose.sprite.width // 2 < canvas.width:
+                            _draw_bubble(canvas, pose.x, pose.y, pose.sprite.width, pose.bubble)
                     return canvas
                 sprite = self.pet.frame_at(now, step=step)
                 sprite = self._fit_pet(sprite, canvas.width, canvas.height, step)

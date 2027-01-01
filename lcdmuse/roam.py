@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""一只桌宠，在多块屏之间自己活动。
+"""单人或双人桌宠在多块屏之间独立活动。
 
 行为设计参考 DSH 生态里两套 MIT 插件（署名见 docs/THIRD-PARTY.md）：
 - dsh-co-pet：状态词汇表（idle / running / waiting / review）+ 精灵图按行取帧 + 气泡
@@ -135,8 +135,33 @@ class RoamingPet:
     _notice: tuple[str, str, float] | None = field(default=None, init=False, repr=False)
     _notice_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _draw_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
-    enabled: bool = True                   # 全局开关：关掉就是纯主题（仍然只有一只）
+    enabled: bool = True                   # 全局开关：关掉就是纯主题
     mood: Any = None                       # PetMood：养成数据（可空，不影响基本活动）
+    _partner: RoamingPet | None = field(default=None, init=False, repr=False)
+    _half_width: float = field(default=0.0, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._configure_pair()
+
+    @property
+    def _actor(self) -> Pet:
+        return self.pet.roam_pair[0] if self.pet.roam_pair else self.pet
+
+    def _configure_pair(self) -> None:
+        self._partner = None
+        if not self.pet.roam_pair:
+            return
+        # 主角色接收通知和养成事件。伙伴有自己的时钟，不重复读写养成档案。
+        partner = self.pet.roam_pair[1]
+        partner._started = time.time() - 1.3
+        self.x = 0.34 if len(self.order) > 1 else 0.24
+        self._travel = ""
+        self._since_hop = 0
+        self._partner = RoamingPet(
+            partner, order=self.order, index=(self.index + 1) % max(1, len(self.order)),
+            x=1 - self.x, direction=-1, speed=self.speed, margin=self.margin,
+            dwell=self.dwell * 1.4, min_stay=self.min_stay, mood=False,
+        )
 
     def replace_pet(self, pet: Pet) -> None:
         with self._draw_lock:
@@ -144,9 +169,11 @@ class RoamingPet:
             self.enabled = True
             self._walk_frame = 0.0
             self._last_fit = None
+            self._half_width = 0.0
             # 单人换成双人时避免新角色卡在屏幕外，跨屏途中保持入场位置。
             if not self._travel:
                 self.x = min(0.72, max(0.28, self.x))
+            self._configure_pair()
 
     def _mood(self):
         if self.mood is None:
@@ -223,9 +250,31 @@ class RoamingPet:
 
         return dt
 
-    def _advance(self, distance: float, half_width: float, now: float) -> None:
+    def _advance(self, distance: float, half_width: float, now: float,
+                 other: RoamingPet | None = None) -> None:
         if self._action != "walk":
             return
+        if other and other.current == self.current and other._travel != "arrival":
+            # 同屏先给对方留出落脚位置。入口有角色时从空闲的一侧进场。
+            radius = other._half_width or half_width
+            gap = half_width + radius + 0.025
+            center = min(1 - radius, max(radius, other.x))
+            if self._travel == "arrival":
+                if self.direction > 0 and center < gap + half_width:
+                    self.direction = -1
+                elif self.direction < 0 and 1 - center < gap + half_width:
+                    self.direction = 1
+            elif self._travel != "entering":
+                delta = center - self.x
+                if delta * self.direction > 0 and (self._travel or abs(delta) < gap + distance):
+                    self.direction *= -1
+                    # 靠墙时先停下，避免在同伴和墙之间来回翻转。
+                    room = self.x if self.direction < 0 else 1 - self.x
+                    if not self._travel and room < half_width + 0.06:
+                        self._action = "idle"
+                        self._action_until = self._next_ambient = now + 1.5
+                        self._state_for("idle")
+                        return
         right = self.direction > 0
         if self._travel == "arrival":
             # 直到目标屏出帧，才知道桌宠在这块屏的实际宽度。
@@ -283,7 +332,7 @@ class RoamingPet:
 
     def _state_for(self, wanted: str) -> None:
         """把行为名映射到素材里真实存在的状态，没有就退回 idle。"""
-        states = self.pet.states
+        states = self._actor.states
         alias = {
             "sit": ("sit", "yawn", "idle"),
             "think": ("think", "idle"),
@@ -296,10 +345,10 @@ class RoamingPet:
         for name in alias.get(wanted, (wanted,)):
             if name in states:
                 with contextlib.suppress(Exception):
-                    self.pet.set_state(name)
+                    self._actor.set_state(name)
                 return
         with contextlib.suppress(Exception):
-            self.pet.set_state("idle" if "idle" in states else next(iter(states)))
+            self._actor.set_state("idle" if "idle" in states else next(iter(states)))
 
     # ── 给 Player 用 ────────────────────────────────────────────────────
     @property
@@ -308,23 +357,40 @@ class RoamingPet:
 
     def snapshot(self) -> dict:
         """给面板/自检看当前状态，免得每次都靠人眼看屏。"""
-        return {"order": list(self.order), "current": self.current, "index": self.index,
+        with self._draw_lock:
+            result = self._snapshot()
+            if self._partner:
+                result["members"] = [dict(result), self._partner._snapshot()]
+                result["members"][1]["enabled"] = self.enabled
+            return result
+
+    def _snapshot(self) -> dict:
+        return {"name": self._actor.name, "order": list(self.order), "current": self.current, "index": self.index,
                 "x": round(self.x, 3), "direction": self.direction,
                 "action": self._action, "activity": self._activity,
                 "enabled": self.enabled, "bubble": self._bubble}
 
     def draw_on(self, device_id: str, canvas_w: int, canvas_h: int,
                 step: int, now: float | None = None,
-                fit_height: float | None = None) -> PetDraw | None:
+                fit_height: float | None = None) -> PetDraw | tuple[PetDraw, PetDraw] | None:
         """这块屏要不要画桌宠；要的话返回图 + 坐标 + 气泡。"""
         with self._draw_lock:
-            return self._draw_frame(device_id, canvas_w, canvas_h, step, now, fit_height)
+            if not self.enabled:
+                return None
+            now = now if now is not None else time.time()
+            partner = self._partner
+            first = self._draw_frame(device_id, canvas_w, canvas_h, step, now, fit_height, partner)
+            if partner is None:
+                return first
+            second = partner._draw_frame(device_id, canvas_w, canvas_h, step, now, fit_height, self)
+            if first and second:
+                return first, second
+            return first or second
 
     def _draw_frame(self, device_id: str, canvas_w: int, canvas_h: int, step: int,
-                    now: float | None, fit_height: float | None) -> PetDraw | None:
+                    now: float, fit_height: float | None, other: RoamingPet | None) -> PetDraw | None:
         if not self.order or device_id != self.current or not self.enabled:
             return None
-        now = now if now is not None else time.time()
         if not self._travel:
             with self._notice_lock:
                 notice, self._notice = self._notice, None
@@ -340,39 +406,42 @@ class RoamingPet:
             self._state_for("idle")
 
         # 步态和位移共用时钟。低帧率掉帧或换屏时，支撑脚仍随实际距离回收。
-        walk = self.pet.states.get("walk") if self._action == "walk" and self.pet.stride_px else None
+        pet = self._actor
+        walk = pet.states.get("walk") if self._action == "walk" and pet.stride_px else None
         if walk and walk.loop:
             cycles = dt / walk.duration
             self._walk_frame = (self._walk_frame + cycles * len(walk.frames)) % len(walk.frames)
-            sprite = self.pet.frame_at(step=round(self._walk_frame))
+            sprite = pet.frame_at(step=round(self._walk_frame))
         else:
             self._walk_frame = cycles = 0.0
-            sprite = self.pet.frame_at(now, step=step)
-        ratio = fit_height if fit_height is not None else (self.pet.fit_height or 0.7)
+            sprite = pet.frame_at(now, step=step)
+        ratio = fit_height if fit_height is not None else (pet.fit_height or 0.7)
         target_h = max(8, int(canvas_h * float(ratio)))
         target_w = max(8, int(sprite.width * target_h / max(1, sprite.height)))
-        if target_w > int(canvas_w * 0.55):
-            target_w = int(canvas_w * 0.55)
+        max_width = int(canvas_w * (0.31 if other else 0.55))
+        if target_w > max_width:
+            target_w = max_width
             target_h = max(8, int(sprite.height * target_w / max(1, sprite.width)))
-        columns = self.pet.mirror_columns
+        columns = pet.mirror_columns
         target_w = max(columns, target_w - target_w % columns)
         distance = self.speed * dt
         if walk and walk.loop:
-            distance = cycles * self.pet.stride_px * target_w / sprite.width / canvas_w
+            distance = cycles * pet.stride_px * target_w / sprite.width / canvas_w
         sprite = self._fit_visible(sprite, target_w, target_h)
-        self._advance(distance, sprite.width / (2 * canvas_w), now)
+        self._half_width = sprite.width / (2 * canvas_w)
+        self._advance(distance, self._half_width, now, other)
         if device_id != self.current:
             return None
 
         # 素材本身朝某一边（pet.json 的 facing，默认 right）：走的方向和它不一致才镜像，
         # 否则就会出现「倒着走」——之前就是这样，side.png 朝左我们还在左边镜像。
-        facing = getattr(self.pet, "facing", "right") or "right"
+        facing = getattr(pet, "facing", "right") or "right"
         wants_mirror = (self.direction < 0) != (str(facing).lower() == "left")
         # 以当前帧为准。抵达新屏时 _advance 可能已经把行为切换成下一项。
-        if self.pet.front_facing_idle:
-            directional = self.pet.state in ("walk", "run")
+        if pet.front_facing_idle:
+            directional = pet.state in ("walk", "run")
         else:
-            directional = self._action == "walk" or self.pet.stride_px > 0 or columns > 1
+            directional = self._action == "walk" or pet.stride_px > 0 or columns > 1
         if directional and wants_mirror:
             if columns == 1:
                 sprite = ImageOps.mirror(sprite)
@@ -397,7 +466,7 @@ class RoamingPet:
             return cached[2]
         sprite = frame.resize((width, height), Image.Resampling.LANCZOS)
         # 标定过步幅或分栏的帧必须保持同一原点，不能按头发和裙摆的轮廓重新居中。
-        fixed = self.pet.stride_px > 0 or self.pet.mirror_columns > 1
+        fixed = self._actor.stride_px > 0 or self._actor.mirror_columns > 1
         box = None if fixed else sprite.getchannel("A").getbbox()
         if box and (box[0] or box[2] != width):
             sprite = sprite.crop((box[0], 0, box[2], height))
