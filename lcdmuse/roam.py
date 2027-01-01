@@ -368,7 +368,12 @@ class RoamingPet:
         # 否则就会出现「倒着走」——之前就是这样，side.png 朝左我们还在左边镜像。
         facing = getattr(self.pet, "facing", "right") or "right"
         wants_mirror = (self.direction < 0) != (str(facing).lower() == "left")
-        if (self._action == "walk" or self.pet.stride_px or columns > 1) and wants_mirror:
+        # 以当前帧为准。抵达新屏时 _advance 可能已经把行为切换成下一项。
+        if self.pet.front_facing_idle:
+            directional = self.pet.state in ("walk", "run")
+        else:
+            directional = self._action == "walk" or self.pet.stride_px > 0 or columns > 1
+        if directional and wants_mirror:
             if columns == 1:
                 sprite = ImageOps.mirror(sprite)
             else:

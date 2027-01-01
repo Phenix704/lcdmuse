@@ -462,23 +462,33 @@ def test_walk_distance_matches_sprite_stride_at_any_refresh_rate(tmp_path, fps):
             assert abs(pose.x + foot.getbbox()[0] - 440) <= 5
 
 
-def test_roaming_pair_turns_in_place_and_keeps_facing_when_stopped(monkeypatch):
+@pytest.mark.parametrize("front", [False, True])
+def test_roaming_pair_turns_in_place_and_respects_idle_facing(tmp_path, front):
+    import json
+
     from lcdmuse.roam import RoamingPet
 
-    pet = Pet.load(REPO / "pets" / "whale-girl-webm")
-    pet.mirror_columns = 2
     frame = _Img.new("RGBA", (100, 80))
     frame.paste("red", (0, 0, 10, 80))
     frame.paste("blue", (50, 0, 60, 80))
-    monkeypatch.setattr(pet, "frame_at", lambda now, step: frame)
-    pet.facing = "right"
+    frame.save(tmp_path / "pair.png")
+    spec = {"mirror_columns": 2, "states": {
+        state: {"frames": ["pair.png"]} for state in ("walk", "idle", "wave")
+    }}
+    if front:
+        spec["front_facing_idle"] = True
+    (tmp_path / "pet.json").write_text(json.dumps(spec))
+    pet = Pet.load(tmp_path)
     roaming = RoamingPet(pet, order=["one"], direction=-1, mood=False)
     roaming._last, roaming._next_ambient = 100, 110
-    for i, state in enumerate(["walk", "idle"]):
+    for i, state in enumerate(["walk", "idle", "wave"]):
         roaming._action = state
+        roaming._action_until = 110
+        pet.set_state(state, now=100 + i * .1)
         pose = roaming.draw_on("one", 960, 80, i, now=100 + i * .1, fit_height=1)
-        assert pose.sprite.getpixel((45, 40)) == (255, 0, 0, 255)
-        assert pose.sprite.getpixel((95, 40)) == (0, 0, 255, 255)
+        x = 5 if front and state != "walk" else 45
+        assert pose.sprite.getpixel((x, 40)) == (255, 0, 0, 255)
+        assert pose.sprite.getpixel((x + 50, 40)) == (0, 0, 255, 255)
 
 
 def test_roaming_pet_turn_keeps_visible_center(monkeypatch):

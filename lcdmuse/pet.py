@@ -68,6 +68,7 @@ class Pet:
     frame_size: tuple[int, int] | None = None
     stride_px: float = 0.0       # 原始画布中完整走路循环前进的像素数，0 沿用旧版速度
     mirror_columns: int = 1     # 等宽分栏，转身时只在各自栏内镜像
+    front_facing_idle: bool = False  # 非移动动作使用正面素材，不跟随行走方向翻转
 
     # ── 加载 ────────────────────────────────────────────────────────────
     @classmethod
@@ -144,6 +145,7 @@ class Pet:
                    facing=str(data.get("facing") or "right"),
                    stride_px=max(0.0, float(data.get("stride_px") or 0)),
                    mirror_columns=max(1, min(16, int(data.get("mirror_columns") or 1))),
+                   front_facing_idle=data.get("front_facing_idle") is True,
                    sheet=sheet, sheet_columns=columns, frame_size=frame_size)
 
     def _sheet_for(self, st: PetState) -> Image.Image | None:
