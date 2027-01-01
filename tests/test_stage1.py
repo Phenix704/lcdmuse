@@ -619,6 +619,46 @@ class _DummyPlayer:
         return self._background_path
 
 
+def test_pet_selection_is_shared_persisted_and_validated(tmp_path, monkeypatch):
+    from lcdmuse import roam
+    from lcdmuse.config import Config
+    from lcdmuse.pet import pet_choices
+
+    cfg = Config.load(tmp_path / "settings.yaml")
+    cfg.user_pets_dir = tmp_path / "pets"
+    cfg.pet_enabled = False
+    broken = cfg.user_pets_dir / "broken"
+    broken.mkdir(parents=True)
+    (broken / "pet.json").write_text('{"states":{"idle":{"frames":["missing.png"]}}}')
+    players = [Player(cfg, key, pet=None) for key in ("one", "two")]
+    for p in players:
+        p.single_pet = True
+    monkeypatch.setattr(roam, "CURRENT", None)
+    assert "_template" not in pet_choices(cfg)
+    roam.select_pet(cfg, players, "whale-girl")
+    active = roam.CURRENT
+    assert active.enabled and all(p.roamer is active for p in players)
+    assert all(p._pet_obj() is active.pet for p in players)
+    assert Config.load(cfg.path).default_pet == "whale-girl"
+    active.index = 1
+    active.enabled = False
+    roam.select_pet(cfg, players, "whale-girl-webm")
+    assert active.enabled and active.index == 1
+    assert active.pet.name == "whale-girl-webm"
+    assert Config.load(cfg.path).default_pet == "whale-girl-webm"
+    for bad in ("broken", "../whale-girl", "_template", [], None):
+        with pytest.raises(ValueError):
+            roam.select_pet(cfg, players, bad)
+
+    def fail_save():
+        raise OSError("read only")
+
+    monkeypatch.setattr(cfg, "save", fail_save)
+    with pytest.raises(OSError):
+        roam.select_pet(cfg, players, "whale-girl")
+    assert active.pet.name == cfg.default_pet == "whale-girl-webm"
+
+
 def test_web_control_console_serves_state_and_preview(tmp_path):
     import json
     import urllib.request
@@ -670,6 +710,11 @@ def test_web_control_console_serves_state_and_preview(tmp_path):
         assert post("/api/pause", {"paused": False})["paused"] is False
         assert post("/api/pet", {"enabled": False})["enabled"] is False
         assert player.pet_name is None
+        pets = json.loads(urllib.request.urlopen(base + "/api/pets", timeout=5).read())
+        assert "whale-girl-webm" in pets["choices"] and "_template" not in pets["choices"]
+        assert post("/api/pet", {"pet": "whale-girl-webm"})["enabled"]
+        assert player.pet_name == second.pet_name == "whale-girl-webm"
+        assert Config.load(yaml_path).default_pet == "whale-girl-webm"
 
         assert post("/api/rename", {"index": 0, "name": "机箱大屏"})["alias"] == "机箱大屏"
         assert Config.load(yaml_path).name_for("fake_dev") == "机箱大屏"

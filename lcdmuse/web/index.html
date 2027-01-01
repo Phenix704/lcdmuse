@@ -11,9 +11,10 @@
 <div class="buttons"><button id="pause" class="control" disabled>暂停推帧</button><button id="expand" class="control" disabled>放大预览</button></div></div>
 <div class="performance"><div><span class="group-label">实际推帧率</span><strong class="mono" id="fps">—</strong> <small>FPS</small></div><div class="graph"><div class="graph-label">最近 60 秒 <span id="peak"></span></div><canvas id="chart" width="640" height="56" aria-label="最近一分钟实际推帧率曲线"></canvas></div></div>
 </section><aside aria-labelledby="settings"><div class="panelhead"><h2 id="settings">显示设置</h2><button class="textbtn" id="import">导入主题</button></div>
+<div class="setting pet-setting"><label for="petChoice"><strong>切换桌宠 <small>所有屏幕</small></strong></label><button class="switch" role="switch" aria-label="显示桌宠" id="pet" disabled></button>
+<select id="petChoice" disabled><option value="">正在加载…</option></select></div>
 <p class="group-label">主题</p><div class="choices" id="choices" role="group" aria-label="选择主题"></div>
 <div class="setting"><label for="rate">推帧上限</label><select id="rate" disabled><option value="auto">自动（不限速）</option><option value="3">3 FPS</option><option value="5">5 FPS</option><option value="10">10 FPS</option><option value="15">15 FPS</option><option value="30">30 FPS</option><option value="custom">自定义…</option></select></div>
-<div class="setting"><div><strong>桌宠</strong><small id="petname"></small></div><button class="switch" role="switch" aria-label="显示桌宠" id="pet" disabled></button></div>
 <div class="setting"><strong>底图 <small>所有屏幕</small></strong><button id="bg" class="textbtn">主题自带</button></div>
 <details class="details"><summary>设备信息</summary><dl><dt>驱动</dt><dd id="driver"></dd><dt>设备型号</dt><dd id="model"></dd><dt>已推送</dt><dd id="frames"></dd><dt>配置文件</dt><dd id="config"></dd><dt>插件目录</dt><dd id="drivers"></dd></dl></details></aside></div></main>
 <footer><span id="mcp"></span><div class="buttons"><button class="textbtn" id="plugins">插件目录</button><button class="textbtn" id="logs">日志</button><button class="textbtn" id="quit">退出程序</button></div></footer></div>

@@ -16,8 +16,10 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
+from lcdmuse import roam
 from lcdmuse.config import APP_NAME, Config, log
 from lcdmuse.metrics import set_gpu_sampling_suspended
+from lcdmuse.pet import pet_choices
 from lcdmuse.player import Player
 from lcdmuse.registry import Registry
 from lcdmuse.webui import start_server
@@ -170,9 +172,8 @@ def _make_roamer(cfg: Config, players: list) -> Any:
         return None
     if pet_obj is None:
         return None
-    from lcdmuse import roam as roam_mod
-    roamer = roam_mod.RoamingPet(pet=pet_obj, order=ids)
-    roam_mod.CURRENT = roamer      # 供 webui / MCP 取当前这只
+    roamer = roam.RoamingPet(pet=pet_obj, order=ids)
+    roam.CURRENT = roamer      # 供 webui / MCP 取当前这只
     return roamer
 
 
@@ -191,7 +192,7 @@ def run_tray(cfg: Config, plugin_id: str = "", interval: float | None = None,
 
     # pet 参数没给就跟配置走；配置里关掉就别开
     if pet is None:
-        pet = (cfg.default_pet or "whale-girl") if cfg.pet_enabled else None
+        pet = cfg.default_pet or "whale-girl"
     players = _build_players(cfg, plugin_id, interval, pet)
     roamer = _make_roamer(cfg, players)
     if roamer is not None:
@@ -240,7 +241,7 @@ def run_tray(cfg: Config, plugin_id: str = "", interval: float | None = None,
         refresh()
 
     def on_toggle_pet(icon_: pystray.Icon, item) -> None:
-        roamer_ = roamer
+        roamer_ = roam.CURRENT
         if roamer_ is not None:
             roamer_.enabled = not roamer_.enabled
             cfg.pet_enabled = roamer_.enabled
@@ -252,6 +253,22 @@ def run_tray(cfg: Config, plugin_id: str = "", interval: float | None = None,
         with contextlib.suppress(Exception):
             cfg.save()
         refresh()
+
+    def pet_option(name: str, label: str):
+        def switch(icon_, item):
+            try:
+                roam.select_pet(cfg, players, name)
+            except (ValueError, OSError) as exc:
+                log.warning("切换桌宠失败：%s", exc)
+                if icon_.HAS_NOTIFICATION:
+                    icon_.notify(str(exc), "切换桌宠失败")
+            refresh()
+
+        def chosen(item):
+            active = roam.CURRENT
+            return (active.pet.root.name if active else cfg.default_pet) == name
+
+        return pystray.MenuItem(label, switch, checked=chosen, radio=True)
 
     def on_plugins(icon_: pystray.Icon, item) -> None:
         _open_path(cfg.ensure_user_drivers())
@@ -281,9 +298,12 @@ def run_tray(cfg: Config, plugin_id: str = "", interval: float | None = None,
         pystray.Menu.SEPARATOR,
         pystray.MenuItem(lambda item: "全部继续" if all(p.status.paused for p in players) else "全部暂停",
                          on_toggle_pause),
-        pystray.MenuItem("桌宠", on_toggle_pet,
-                             checked=lambda item: (roamer.enabled if roamer is not None
-                                                   else players[0].pet_name is not None)),
+        pystray.MenuItem("显示桌宠", on_toggle_pet,
+                         checked=lambda item: (roam.CURRENT.enabled if roam.CURRENT is not None
+                                               else players[0].pet_name is not None)),
+        pystray.MenuItem("切换桌宠", pystray.Menu(*(
+            pet_option(name, label) for name, label in pet_choices(cfg).items()
+        ))),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("打开插件目录", on_plugins),
         pystray.MenuItem("打开日志", on_logs),

@@ -26,7 +26,7 @@ from typing import Any
 
 from PIL import Image, ImageOps
 
-from lcdmuse.pet import Pet
+from lcdmuse.pet import Pet, find_pet, pet_choices, pet_dirs
 
 # 日常行为：名字、权重、持续秒数区间、对应的桌宠状态
 AMBIENT: tuple[tuple[str, int, tuple[float, float], str], ...] = (
@@ -64,6 +64,38 @@ DOZE_AFTER = 60.0
 
 
 CURRENT: RoamingPet | None = None      # 进程内当前的那一只（webui / MCP 用它接口）
+_selection_lock = threading.Lock()
+
+
+def select_pet(cfg, players, name: str) -> None:
+    """托盘和控制台共用。先确认新桌宠能出帧，保存成功后再切换。"""
+    global CURRENT
+    with _selection_lock:
+        if not isinstance(name, str) or name not in pet_choices(cfg):
+            raise ValueError("没有这只桌宠，请刷新后重试")
+        try:
+            picked = find_pet(name, pet_dirs(cfg))
+            if picked is None or any(not state.frames for state in picked.states.values()):
+                raise ValueError("缺少动作帧")
+            picked.frame_at(step=0)
+        except Exception as exc:
+            raise ValueError(f"桌宠加载失败：{exc}") from exc
+
+        previous = cfg.default_pet, cfg.pet_enabled
+        cfg.default_pet, cfg.pet_enabled = name, True
+        try:
+            cfg.save()
+        except Exception:
+            cfg.default_pet, cfg.pet_enabled = previous
+            raise
+        if CURRENT is None and any(getattr(p, "single_pet", False) for p in players):
+            CURRENT = RoamingPet(picked, order=[p.plugin_id for p in players if p.plugin_id])
+            for player in players:
+                player.roamer = CURRENT
+        if CURRENT is not None:
+            CURRENT.replace_pet(picked)
+        for player in players:
+            player.set_pet(name)
 
 
 @dataclass
@@ -101,8 +133,18 @@ class RoamingPet:
     _last_fit: tuple | None = field(default=None, init=False, repr=False)
     _notice: tuple[str, str, float] | None = field(default=None, init=False, repr=False)
     _notice_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _draw_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     enabled: bool = True                   # 全局开关：关掉就是纯主题（仍然只有一只）
     mood: Any = None                       # PetMood：养成数据（可空，不影响基本活动）
+
+    def replace_pet(self, pet: Pet) -> None:
+        with self._draw_lock:
+            self.pet = pet
+            self.enabled = True
+            self._last_fit = None
+            # 单人换成双人时避免新角色卡在屏幕外，跨屏途中保持入场位置。
+            if not self._travel:
+                self.x = min(0.72, max(0.28, self.x))
 
     def _mood(self):
         if self.mood is None:
@@ -273,6 +315,11 @@ class RoamingPet:
                 step: int, now: float | None = None,
                 fit_height: float | None = None) -> PetDraw | None:
         """这块屏要不要画桌宠；要的话返回图 + 坐标 + 气泡。"""
+        with self._draw_lock:
+            return self._draw_frame(device_id, canvas_w, canvas_h, step, now, fit_height)
+
+    def _draw_frame(self, device_id: str, canvas_w: int, canvas_h: int, step: int,
+                    now: float | None, fit_height: float | None) -> PetDraw | None:
         if not self.order or device_id != self.current or not self.enabled:
             return None
         now = now if now is not None else time.time()

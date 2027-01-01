@@ -156,9 +156,8 @@ class Player:
     def set_pet(self, name: str | None) -> None:
         self.pet_name = name or None
         self.status.pet = self.pet_name
-        self._pet = None
-        self._comp = None
-        self._pet = None                                  # 下次渲染重新加载
+        # 主题合成缓存按 pet_name 失效，巡游时复用已载入的同一只桌宠。
+        self._pet = self.roamer.pet if name and self.roamer and self.roamer.pet.root.name == name else None
 
     def toggle_pet(self) -> str | None:
         self.set_pet(None if self.pet_name else (self.cfg.default_pet or "whale-girl"))

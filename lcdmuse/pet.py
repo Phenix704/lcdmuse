@@ -252,6 +252,28 @@ def pet_dirs(cfg: object = None) -> list[Path]:
     return [builtin, user]
 
 
+def pet_choices(cfg: object) -> dict[str, str]:
+    """界面只读清单，不为生成菜单解码所有动画。用户目录同名包优先。"""
+    choices = {}
+    for root in pet_dirs(cfg):
+        if not root.is_dir():
+            continue
+        for child in root.iterdir():
+            manifest = child / "pet.json"
+            if child.name.startswith("_") or not manifest.is_file():
+                continue
+            choices.pop(child.name, None)
+            try:
+                meta = json.loads(manifest.read_text(encoding="utf-8"))
+                if not isinstance(meta, dict) or not isinstance(meta.get("states"), dict):
+                    continue
+                if "idle" in meta["states"] and int(meta.get("api", PET_API)) == PET_API:
+                    choices[child.name] = str(meta.get("display_name") or child.name)
+            except (OSError, ValueError, TypeError):
+                continue
+    return dict(sorted(choices.items()))
+
+
 def list_pets(pets_dir: Path | str | list[Path]) -> list[str]:
     """给一个目录或一组目录，返回可用的桌宠 id（同名只算一次，后面的覆盖前面的）。"""
     dirs = [Path(pets_dir)] if isinstance(pets_dir, (str, Path)) else [Path(p) for p in pets_dir]

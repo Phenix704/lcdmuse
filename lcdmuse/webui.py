@@ -115,7 +115,7 @@ def _state(players: list[Player], cfg: Config, selected: int) -> dict[str, Any]:
     background = getattr(players[0], "_background_path", "") if players else ""
     from lcdmuse.mcp_server import TOOLS
     return {"version": __version__, "devices": devices, "selected": selected,
-            "theme": theme, "background": background,
+            "theme": theme, "background": background, "default_pet": cfg.default_pet,
             "mcp": {"ready": bool(players), "path": "/mcp", "tools": len(TOOLS)},
             "config_path": str(cfg.path or cfg.drivers_dir.parent / "lcdmuse.yaml"),
             "user_drivers": str(cfg.user_drivers_dir)}
@@ -306,8 +306,8 @@ class _Handler(BaseHTTPRequestHandler):
                                "mood": mood.summary() if mood else None})
 
         if url.path == "/api/pets":
-            from lcdmuse.pet import list_pets, pet_dirs
-            self._json({"pets": list_pets(pet_dirs(self.cfg))})
+            from lcdmuse.pet import list_pets, pet_choices, pet_dirs
+            self._json({"pets": list_pets(pet_dirs(self.cfg)), "choices": pet_choices(self.cfg)})
             return None
         if url.path == "/api/preview":
             query = parse_qs(url.query)
@@ -398,6 +398,14 @@ class _Handler(BaseHTTPRequestHandler):
         if url.path == "/api/pet":
             # 全局只有一只：这里开/关的是那一只，不是给某块屏单独配一只
             from lcdmuse import roam as roam_mod
+            if "pet" in data:
+                try:
+                    roam_mod.select_pet(self.cfg, self.players, data["pet"])
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except OSError as exc:
+                    return self._json({"ok": False, "error": f"保存桌宠失败：{exc}"}, 500)
+                return self._json({"ok": True, "pet": data["pet"], "enabled": True})
             roamer = roam_mod.CURRENT
             want = data.get("enabled")
             if roamer is None:

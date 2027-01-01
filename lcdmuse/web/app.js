@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 let state = {devices: []}, themes = [], selected = null;
 let statusRequest = 0, previewFrame = -1, previewURL = "", previewVersion = 0;
 let stopped = false, toastTimer;
+let petBusy = false;
 let rateHistory = new Map();
 const chartWindow = 60000;
 
@@ -103,7 +104,7 @@ function render() {
   }
   $("device").value = d ? String(selected) : "";
   $("device").disabled = !d;
-  for (const id of ["pause","pet","rate","rename"]) $(id).disabled = !d;
+  for (const id of ["pause","rate","rename"]) $(id).disabled = !d;
   $("ver").textContent = "v" + state.version;
   $("status").textContent = d?.error || (d?.paused ? "已暂停" : d?.running ? "正在推帧" : "未连接");
   $("status").dataset.paused = String(!d?.running || d.paused || !!d.error);
@@ -111,7 +112,10 @@ function render() {
   $("screen").title = "控制台预览最多每秒取样 15 次；下方数值统计驱动实际完成的写入";
   $("pause").textContent = d?.paused ? "继续推帧" : "暂停推帧";
   $("pet").setAttribute("aria-checked", String(!!d?.pet));
-  $("petname").textContent = d?.pet || "关闭";
+  $("pet").disabled = !d || petBusy;
+  const picker = $("petChoice");
+  picker.disabled = !d || petBusy || !picker.options[0]?.value;
+  if (!petBusy) picker.value = d?.pet || state.default_pet || "";
   $("scene").textContent = d ? themes.find(t => t.id === d.theme)?.name || d.theme || "测试卡" : "—";
   $("geometry").textContent = d?.size?.[0] ? d.size.join(" × ") : "";
   $("screen").style.aspectRatio = d?.size?.[0] && d.size[1] ? d.size.join(" / ") : "2";
@@ -150,6 +154,12 @@ async function poll() {
   if (stopped) return;
   try { await refresh(); } catch { $("status").textContent = "本地服务已断开"; }
   if (!stopped) setTimeout(poll, document.hidden ? 3000 : 1000);
+}
+async function loadPets() {
+  const {choices} = await api("pets");
+  const options = Object.entries(choices).map(([id, label]) => new Option(label, id));
+  $("petChoice").replaceChildren(...(options.length ? options : [new Option("未找到桌宠", "")]));
+  if (state.version) render();
 }
 async function loadThemes() {
   const data = await api("themes");
@@ -210,7 +220,19 @@ action($("rename"), () => {
   editValue("重命名设备", device().alias, false, name => api("rename",{index,name}));
 });
 action($("pause"), async () => { await api("pause",{index:selected,paused:!device().paused}); await refresh(); });
-action($("pet"), async () => { await api("pet",{index:selected,enabled:!device().pet}); await refresh(); });
+async function changePet(body) {
+  petBusy = true;
+  render();
+  try {
+    await api("pet", body);
+    if (body.pet) message("已切换桌宠，重启后继续使用");
+  } finally {
+    petBusy = false;
+    await refresh();
+  }
+}
+action($("pet"), () => changePet({index:selected,enabled:!device().pet}));
+action($("petChoice"), () => changePet({pet:$("petChoice").value}), "change");
 action($("import"), () => show("导入主题",["dir","zip"].map((mode,i) => dialogButton(i ? "选择 ZIP 压缩包" : "选择主题文件夹", async () => {
   const result = await api("install-theme",{mode}); if (!result.cancelled) await loadThemes();
 }))));
@@ -224,5 +246,6 @@ $("closezoom").onclick = () => $("zoom").close();
 action($("quit"), () => show("退出并释放设备？",[dialogButton("退出程序", async () => {
   await api("quit",{}); stopped = true; $("dialog").close(); document.body.textContent = "已退出，设备已释放。";
 })]));
+loadPets().catch(e => message(e.message));
 loadThemes().catch(e => message(e.message));
 poll(); refreshPreview();
