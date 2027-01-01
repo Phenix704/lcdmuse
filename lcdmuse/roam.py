@@ -130,6 +130,7 @@ class RoamingPet:
     _next_ambient: float = field(default=0.0, repr=False)
     _idle_since: float = field(default=0.0, repr=False)
     _travel: str = field(default="", repr=False)       # leaving → arrival → entering
+    _walk_frame: float = field(default=0.0, init=False, repr=False)
     _last_fit: tuple | None = field(default=None, init=False, repr=False)
     _notice: tuple[str, str, float] | None = field(default=None, init=False, repr=False)
     _notice_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
@@ -141,6 +142,7 @@ class RoamingPet:
         with self._draw_lock:
             self.pet = pet
             self.enabled = True
+            self._walk_frame = 0.0
             self._last_fit = None
             # 单人换成双人时避免新角色卡在屏幕外，跨屏途中保持入场位置。
             if not self._travel:
@@ -221,7 +223,7 @@ class RoamingPet:
 
         return dt
 
-    def _advance(self, dt: float, half_width: float, now: float) -> None:
+    def _advance(self, distance: float, half_width: float, now: float) -> None:
         if self._action != "walk":
             return
         right = self.direction > 0
@@ -229,7 +231,7 @@ class RoamingPet:
             # 直到目标屏出帧，才知道桌宠在这块屏的实际宽度。
             self.x = -half_width if right else 1 + half_width
             self._travel = "entering"
-        self.x += self.speed * dt * self.direction
+        self.x += distance * self.direction
         if self._travel == "entering":
             if (right and self.x < half_width) or (not right and self.x > 1 - half_width):
                 return
@@ -337,15 +339,28 @@ class RoamingPet:
         elif now >= self._action_until:
             self._state_for("idle")
 
-        sprite = self.pet.frame_at(now, step=step)
+        # 步态和位移共用时钟。低帧率掉帧或换屏时，支撑脚仍随实际距离回收。
+        walk = self.pet.states.get("walk") if self._action == "walk" and self.pet.stride_px else None
+        if walk and walk.loop:
+            cycles = dt / walk.duration
+            self._walk_frame = (self._walk_frame + cycles * len(walk.frames)) % len(walk.frames)
+            sprite = self.pet.frame_at(step=round(self._walk_frame))
+        else:
+            self._walk_frame = cycles = 0.0
+            sprite = self.pet.frame_at(now, step=step)
         ratio = fit_height if fit_height is not None else (self.pet.fit_height or 0.7)
         target_h = max(8, int(canvas_h * float(ratio)))
         target_w = max(8, int(sprite.width * target_h / max(1, sprite.height)))
         if target_w > int(canvas_w * 0.55):
             target_w = int(canvas_w * 0.55)
             target_h = max(8, int(sprite.height * target_w / max(1, sprite.width)))
+        columns = self.pet.mirror_columns
+        target_w = max(columns, target_w - target_w % columns)
+        distance = self.speed * dt
+        if walk and walk.loop:
+            distance = cycles * self.pet.stride_px * target_w / sprite.width / canvas_w
         sprite = self._fit_visible(sprite, target_w, target_h)
-        self._advance(dt, sprite.width / (2 * canvas_w), now)
+        self._advance(distance, sprite.width / (2 * canvas_w), now)
         if device_id != self.current:
             return None
 
@@ -353,8 +368,16 @@ class RoamingPet:
         # 否则就会出现「倒着走」——之前就是这样，side.png 朝左我们还在左边镜像。
         facing = getattr(self.pet, "facing", "right") or "right"
         wants_mirror = (self.direction < 0) != (str(facing).lower() == "left")
-        if self._action == "walk" and wants_mirror:
-            sprite = ImageOps.mirror(sprite)
+        if (self._action == "walk" or self.pet.stride_px or columns > 1) and wants_mirror:
+            if columns == 1:
+                sprite = ImageOps.mirror(sprite)
+            else:
+                mirrored = Image.new("RGBA", sprite.size)
+                width = sprite.width // columns
+                for x0 in range(0, sprite.width, width):
+                    part = sprite.crop((x0, 0, x0 + width, sprite.height))
+                    mirrored.paste(ImageOps.mirror(part), (x0, 0))
+                sprite = mirrored
 
         # 不夹在画面内：走到边缘时要允许整只走出画面，换屏才像"走出去再走进来"
         x = round(self.x * canvas_w - sprite.width / 2)
@@ -368,7 +391,9 @@ class RoamingPet:
         if cached and cached[0] is frame and cached[1] == (width, height):
             return cached[2]
         sprite = frame.resize((width, height), Image.Resampling.LANCZOS)
-        box = sprite.getchannel("A").getbbox()
+        # 标定过步幅或分栏的帧必须保持同一原点，不能按头发和裙摆的轮廓重新居中。
+        fixed = self.pet.stride_px > 0 or self.pet.mirror_columns > 1
+        box = None if fixed else sprite.getchannel("A").getbbox()
         if box and (box[0] or box[2] != width):
             sprite = sprite.crop((box[0], 0, box[2], height))
         self._last_fit = (frame, (width, height), sprite)

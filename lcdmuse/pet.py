@@ -66,6 +66,8 @@ class Pet:
     _sheet_cache: dict[Any, Image.Image] = field(default_factory=dict)   # 状态图 LRU(2)
     sheet_columns: int = 1
     frame_size: tuple[int, int] | None = None
+    stride_px: float = 0.0       # 原始画布中完整走路循环前进的像素数，0 沿用旧版速度
+    mirror_columns: int = 1     # 等宽分栏，转身时只在各自栏内镜像
 
     # ── 加载 ────────────────────────────────────────────────────────────
     @classmethod
@@ -140,6 +142,8 @@ class Pet:
                    fit_height=(float(data["fit_height"]) if data.get("fit_height") else None),
                    micro_motion=bool(data.get("micro_motion", sheet is None)),
                    facing=str(data.get("facing") or "right"),
+                   stride_px=max(0.0, float(data.get("stride_px") or 0)),
+                   mirror_columns=max(1, min(16, int(data.get("mirror_columns") or 1))),
                    sheet=sheet, sheet_columns=columns, frame_size=frame_size)
 
     def _sheet_for(self, st: PetState) -> Image.Image | None:

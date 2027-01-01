@@ -436,6 +436,51 @@ def test_roaming_pet_walks_in_on_destination_only(direction, source_fps, dest_fp
             pytest.fail(f"桌宠未能顺利走出或走入 {device}")
 
 
+@pytest.mark.parametrize("fps", [4, 30, 60])
+def test_walk_distance_matches_sprite_stride_at_any_refresh_rate(tmp_path, fps):
+    import json
+    from lcdmuse.roam import RoamingPet
+
+    for i in range(4):
+        frame = _Img.new("RGBA", (100, 100))
+        frame.paste("red", (30 - i * 5, 70, 36 - i * 5, 95))
+        frame.save(tmp_path / f"{i}.png")
+    cycle = {"frames": [f"{i}.png" for i in range(4)], "fps": 4}
+    (tmp_path / "pet.json").write_text(json.dumps({
+        "stride_px": 20, "states": {"idle": cycle, "walk": cycle},
+    }))
+    pet = Pet.load(tmp_path)
+    roaming = RoamingPet(pet, order=["one"], mood=False)
+    roaming._last, roaming._action, roaming._next_ambient = 100, "walk", 105
+    for i in range(fps + 1):
+        pose = roaming.draw_on("one", 960, 200, i, now=100 + i / fps, fit_height=1)
+        assert pose.sprite.width == 200
+        assert abs(pose.x - (380 + i / fps * 40)) <= 0.51
+        if i < fps * .8:
+            # 排除缩放滤镜的半透明边缘。离散帧的最大误差为半帧位移。
+            foot = pose.sprite.getchannel("A").point(lambda a: 255 if a >= 128 else 0)
+            assert abs(pose.x + foot.getbbox()[0] - 440) <= 5
+
+
+def test_roaming_pair_turns_in_place_and_keeps_facing_when_stopped(monkeypatch):
+    from lcdmuse.roam import RoamingPet
+
+    pet = Pet.load(REPO / "pets" / "whale-girl-webm")
+    pet.mirror_columns = 2
+    frame = _Img.new("RGBA", (100, 80))
+    frame.paste("red", (0, 0, 10, 80))
+    frame.paste("blue", (50, 0, 60, 80))
+    monkeypatch.setattr(pet, "frame_at", lambda now, step: frame)
+    pet.facing = "right"
+    roaming = RoamingPet(pet, order=["one"], direction=-1, mood=False)
+    roaming._last, roaming._next_ambient = 100, 110
+    for i, state in enumerate(["walk", "idle"]):
+        roaming._action = state
+        pose = roaming.draw_on("one", 960, 80, i, now=100 + i * .1, fit_height=1)
+        assert pose.sprite.getpixel((45, 40)) == (255, 0, 0, 255)
+        assert pose.sprite.getpixel((95, 40)) == (0, 0, 255, 255)
+
+
 def test_roaming_pet_turn_keeps_visible_center(monkeypatch):
     from lcdmuse.roam import RoamingPet
 
