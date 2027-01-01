@@ -60,13 +60,17 @@ class MetricsHub:
         self.providers[prefix] = provider
 
     # ── 采样 ────────────────────────────────────────────────────────────
-    def sample(self, now: float | None = None, ttl: float = 0.0) -> dict[str, Any]:
+    def sample(self, now: float | None = None, ttl: float = 0.0, *,
+               errors: dict[str, str] | None = None) -> dict[str, Any]:
         """ttl > 0 时，ttl 秒内直接返回上次结果。
 
+        传入 errors 时强制重新采样，记录本次 psutil 调用的异常。
         psutil 采 CPU/网络一次要几十毫秒，而画面 5–10 fps 时指标根本没必要每帧重采。
         """
         now = now if now is not None else time.time()
-        if ttl > 0 and self._last and now - getattr(self, "_stamp", 0.0) < ttl:
+        if errors is not None:
+            errors.clear()
+        elif ttl > 0 and self._last and now - self._stamp < ttl:
             return dict(self._last)
         self._stamp = now
         data: dict[str, Any] = {}
@@ -76,7 +80,9 @@ class MetricsHub:
         data["date.today"] = time.strftime("%Y-%m-%d", lt)
         data["date.weekday"] = lt.tm_wday + 1
 
-        self._system(data, now)
+        with _quiet("psutil", errors):
+            self._system(data, now, errors)
+        data.update(_nvidia_gpu())
         for prefix, provider in self.providers.items():
             try:
                 for key, value in (provider() or {}).items():
@@ -91,46 +97,54 @@ class MetricsHub:
         return dict(self._last)
 
     # ── 系统指标 ────────────────────────────────────────────────────────
-    def _system(self, data: dict[str, Any], now: float) -> None:
-        try:
-            import psutil
-        except Exception:
-            return
-        with _quiet():
+    def _system(self, data: dict[str, Any], now: float, errors: dict[str, str] | None) -> None:
+        import psutil
+
+        # 各计数器独立重试。Windows 上交换区计数器可能不可用，磁盘和网络仍可读。
+        with _quiet("cpu_percent", errors):
             data["cpu.percent"] = round(psutil.cpu_percent(interval=None), 1)
+        with _quiet("cpu_freq", errors):
             freq = psutil.cpu_freq()
             if freq:
                 data["cpu.freq_mhz"] = int(freq.current)
+        with _quiet("virtual_memory", errors):
             mem = psutil.virtual_memory()
             data["mem.percent"] = round(mem.percent, 1)
             data["mem.used_mb"] = int(mem.used / 1048576)
             data["mem.total_mb"] = int(mem.total / 1048576)
+        with _quiet("swap_memory", errors):
             swap = psutil.swap_memory()
             if swap.total:
                 data["swap.percent"] = round(swap.percent, 1)
+        with _quiet("disk_usage", errors):
             disk = psutil.disk_usage(os.path.abspath(os.sep))
             data["disk.percent"] = round(disk.percent, 1)
             data["disk.free_gb"] = round(disk.free / 1073741824, 1)
+        with _quiet("boot_time", errors):
             data["uptime.hours"] = round((now - psutil.boot_time()) / 3600, 1)
 
+        with _quiet("net_io_counters", errors):
             net = psutil.net_io_counters()
-            data.setdefault("net.rx_kbps", 0.0)
-            data.setdefault("net.tx_kbps", 0.0)
-            if self._last_net is not None:
-                dt = max(1e-3, now - self._last_net[0])
-                data["net.rx_kbps"] = round(max(0, net.bytes_recv - self._last_net[1]) / dt / 1024, 1)
-                data["net.tx_kbps"] = round(max(0, net.bytes_sent - self._last_net[2]) / dt / 1024, 1)
-            self._last_net = (now, net.bytes_recv, net.bytes_sent)
-            data["net.total_gb"] = round((net.bytes_recv + net.bytes_sent) / 1073741824, 2)
+            if net is not None:
+                self._network(data, now, net.bytes_recv, net.bytes_sent)
 
+        with _quiet("sensors_temperatures", errors):
             temps = getattr(psutil, "sensors_temperatures", lambda: {})() or {}
             for entries in temps.values():
                 if entries and entries[0].current:
                     data["cpu.temp_c"] = round(float(entries[0].current), 1)
                     break
 
-        gpu = _nvidia_gpu()
-        data.update(gpu)
+    def _network(self, data: dict[str, Any], now: float, received: int, sent: int) -> None:
+        last = self._last_net
+        self._last_net = (now, received, sent)
+        data["net.total_gb"] = round((received + sent) / 1073741824, 2)
+        if last is None:
+            data["net.rx_kbps"] = data["net.tx_kbps"] = 0.0
+            return
+        dt = max(1e-3, now - last[0])
+        data["net.rx_kbps"] = round(max(0, received - last[1]) / dt / 1024, 1)
+        data["net.tx_kbps"] = round(max(0, sent - last[2]) / dt / 1024, 1)
 
     # ── 展示用 ──────────────────────────────────────────────────────────
     @staticmethod
@@ -139,14 +153,20 @@ class MetricsHub:
 
 
 class _quiet:
-    """psutil 在 Windows 上偶尔会因为某个计数器抛异常，别让整帧挂掉。"""
+    """将异常限制在单个采集项内，按需提供本次诊断。"""
+
+    def __init__(self, source: str = "NVML", errors: dict[str, str] | None = None):
+        self.source = source
+        self.errors = errors
 
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        if exc_type is not None:
-            log.debug("系统指标部分失败: %s", exc)
+        if isinstance(exc, Exception):
+            log.debug("系统指标 %s 采集失败: %s", self.source, exc)
+            if self.errors is not None:
+                self.errors[self.source] = f"{exc_type.__name__}: {exc}"
             return True
         return False
 

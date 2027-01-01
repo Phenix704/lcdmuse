@@ -190,8 +190,11 @@ def cmd_mcp(args: argparse.Namespace, cfg: Config) -> int:
 
 
 def cmd_metrics(args: argparse.Namespace, cfg: Config) -> int:
-    from lcdmuse.metrics import CATALOG, read
-    payload = {"ok": True, "values": read()}
+    from lcdmuse.metrics import CATALOG, get_hub
+    errors = {} if args.diagnose else None
+    payload = {"ok": True, "values": get_hub().sample(errors=errors)}
+    if errors is not None:
+        payload["errors"] = errors
     if args.catalog:
         payload["catalog"] = [{"name": k, "label": v[0], "unit": v[1]} for k, v in CATALOG.items()]
     print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -306,6 +309,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     mt = sub.add_parser("metrics", help="打印当前指标（主题绑的就是这些名字）")
     mt.add_argument("--catalog", action="store_true", help="附带指标清单与说明")
+    mt.add_argument("--diagnose", action="store_true", help="在 errors 中列出本次 psutil 采集异常")
     mt.set_defaults(func=cmd_metrics)
 
     pe = sub.add_parser("pets", help="桌宠相关")

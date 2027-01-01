@@ -754,6 +754,88 @@ def test_metrics_interface_has_stable_names():
     assert format_value(None, prefix="运行 ", unit=" h") == "运行 None h"
 
 
+def test_swap_failure_keeps_other_metrics_live_and_recovers(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import psutil
+
+    from lcdmuse.metrics import MetricsHub
+
+    swap = SimpleNamespace(total=1024, percent=25.0)
+    monkeypatch.setattr(psutil, "swap_memory", Mock(side_effect=[swap, RuntimeError("PDH failed"), swap]))
+    monkeypatch.setattr(psutil, "disk_usage", lambda path: SimpleNamespace(percent=60, free=2**30))
+    monkeypatch.setattr(psutil, "boot_time", lambda: 3600)
+    monkeypatch.setattr(psutil, "net_io_counters", Mock(side_effect=[
+        SimpleNamespace(bytes_recv=1024 * n, bytes_sent=512 * n) for n in (1, 3, 9)
+    ]))
+
+    hub = MetricsHub()
+    assert hub.sample(now=7200)["swap.percent"] == 25.0
+    partial = hub.sample(now=7201)
+    assert "swap.percent" not in partial
+    assert partial["disk.free_gb"] == 1.0
+    assert partial["uptime.hours"] == 1.0
+    assert partial["net.rx_kbps"] == 2.0
+    assert partial["net.tx_kbps"] == 1.0
+    recovered = hub.sample(now=7202)
+    assert recovered["swap.percent"] == 25.0
+    assert recovered["net.rx_kbps"] == 6.0
+
+
+def test_network_gap_keeps_last_valid_baseline(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import psutil
+
+    from lcdmuse.metrics import MetricsHub
+
+    monkeypatch.setattr(psutil, "net_io_counters", Mock(side_effect=[
+        SimpleNamespace(bytes_recv=1024, bytes_sent=512), None, OSError("offline"),
+        SimpleNamespace(bytes_recv=7168, bytes_sent=3584),
+    ]))
+    hub = MetricsHub()
+    errors = {}
+    assert hub.sample(now=7200)["net.rx_kbps"] == 0
+    assert "net.rx_kbps" not in hub.sample(now=7201)
+    assert "net.tx_kbps" not in hub.sample(now=7202, ttl=5, errors=errors)
+    assert errors["net_io_counters"] == "OSError: offline"
+    recovered = hub.sample(now=7203, ttl=5, errors=errors)
+    assert "net_io_counters" not in errors
+    assert recovered["net.rx_kbps"] == 2.0
+    assert recovered["net.tx_kbps"] == 1.0
+
+
+def test_metrics_diagnostics_are_opt_in(monkeypatch, capsys):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import psutil
+
+    from lcdmuse import cli
+
+    monkeypatch.setattr(psutil, "cpu_freq", Mock(side_effect=OSError("unavailable")))
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(percent=42, used=0, total=1))
+    monkeypatch.setattr(psutil, "swap_memory", lambda: SimpleNamespace(total=0))
+    monkeypatch.setattr(psutil, "disk_usage", Mock(side_effect=PermissionError("no access")))
+    monkeypatch.setattr(psutil, "boot_time", lambda: 3600)
+
+    assert cli.main(["metrics"]) == 0
+    default = json.loads(capsys.readouterr().out)
+    assert set(default) == {"ok", "values"}
+    assert default["values"]["mem.percent"] == 42
+    assert cli.main(["metrics", "--diagnose", "--catalog"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] and report["catalog"]
+    assert report["errors"]["cpu_freq"] == "OSError: unavailable"
+    assert report["errors"]["disk_usage"] == "PermissionError: no access"
+    assert "swap_memory" not in report["errors"]
+    assert "uptime.hours" in report["values"]
+    assert "disk.percent" not in report["values"]
+
+
 def test_media_background_image_and_gif(tmp_path):
     from lcdmuse.media import MediaSource, fit_image
 
